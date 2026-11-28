@@ -369,10 +369,11 @@ class Verifier:
         return None
 
     async def _retyped(self, store: Store, claim: Claim, page: FetchedPage, source, url: str,
-                       received: datetime, now_ms: int, fields: dict) -> CheckResult:
+                       received: datetime, now_ms: int, fields: dict,
+                       scoop: bool = False) -> CheckResult:
         """A claim the judge retyped: the fixed check again, then its novelty as that type.
         The stored claim becomes the retyped one; the signed body stays the miner's."""
-        result = self.check(claim, page, received)
+        result = self.check(claim, page, received, scoop)
         if not result.passed:
             return result
         category = category_of(claim.event_type).value
@@ -450,6 +451,9 @@ class Verifier:
                 result = replace(result, verdict=REJECTED, reason=why)
         if result.unread and result.passed and (ct is None or ct.t >= trust.PRIZE_TRUST_MIN):
             result = replace(result, verdict=REJECTED, reason=BLOCKED)
+        # A trusted page wins on its own, so it is never checked as a foreign scoop's.
+        if result.foreign and result.passed and (ct is None or ct.t >= trust.PRIZE_TRUST_MIN):
+            result = replace(result, verdict=REJECTED, reason="language")
         # A claim of a type a release is not paid for, citing a release by its address or its
         # quote's dateline, is turned away without the judge.
         if (result.passed and not result.unread and value_rules(received)
@@ -485,7 +489,7 @@ class Verifier:
             elif verdict.get("retyped"):
                 claim, ct = judged(claim, verdict), None
                 result = await self._retyped(store, claim, page, source, url, received, now_ms,
-                                             fields)
+                                             fields, scoop=row.route == "scoop")
 
         await store.update_source_fetch(rec.id, verdict=result.verdict, reason=result.reason,
                                         spans=[list(s) for s in result.spans],

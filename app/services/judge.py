@@ -46,7 +46,8 @@ def cache_key(claim_id: int, claim, content_hash: str, filing: Optional[dict] = 
     """The claim as judged, figures and quote included, on the API's fetch of the page; and the
     page's filing row when there is one."""
     body = json.dumps([JUDGE_PROMPT_VERSION, int(claim_id),
-                       claim.model_dump(mode="json", exclude={"headline"}), content_hash,
+                       claim.model_dump(mode="json", exclude={"headline", *(
+                           () if claim.quote_en else ("quote_en",))}), content_hash,
                        *([filing] if filing else [])], sort_keys=True)
     return hashlib.sha256(body.encode()).hexdigest()
 

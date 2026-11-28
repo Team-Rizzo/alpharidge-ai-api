@@ -222,3 +222,41 @@ async def test_an_unread_scoop_with_a_fresh_date_on_an_old_story_is_never_confir
     s = lane.store.claims[s.id]
     assert (s.status, s.reason) == ("rejected", "scoop_unconfirmed")
     assert [r.route for r in lane.store.ledger if r.claim_id == s.id]
+
+
+ES = ("Madrid, 13 oct. La empresa Company QF1 ha acordado comprar Company QF2 por 1.200 millones "
+      "de dólares, según un comunicado conjunto de las dos empresas. La operación se cerrará el "
+      "próximo año, y ambas compañías esperan la aprobación de los reguladores europeos.")
+ES_QUOTE = ("La empresa Company QF1 ha acordado comprar Company QF2 por 1.200 millones de dólares, "
+            "según un comunicado conjunto de las dos empresas.")
+ES_EN = "Company QF1 has agreed to buy Company QF2 for $1.2 billion, the two companies said."
+
+
+@pytest.mark.usefixtures("scoops_on")
+async def test_a_scoop_on_a_page_in_another_language_is_judged_as_a_scoop_and_confirmed():
+    lane = Lane(check=None)
+    await lane.sources()
+    lane.page("https://lowblog.net/F", ES, published_ms=START - 60_000)
+    s = await scoop(lane, "m4", START, "F", quote=ES_QUOTE, quote_en=ES_EN)
+    assert (s.status, s.route) == ("verified", "scoop")
+    assert lane.panel.items[-1].task["scoop"] is True
+    _, won = await found(lane, s, "https://wiretwo.org/F", START + 50_000, START + 70_000,
+                         deal_page("Company QF1", "Company QF2"))
+    assert won.status == "provisional"
+
+
+@pytest.mark.usefixtures("scoops_on")
+async def test_a_foreign_page_that_turns_out_trusted_is_never_checked_as_a_scoop():
+    lane = Lane(check=None)
+    await lane.sources()
+    lane.page("https://newsone.com/F", ES, published_ms=START - 60_000)
+    fetch = lane.fetcher.fetch
+
+    async def redirected(url):
+        got = await fetch("https://newsone.com/F" if url.startswith("https://lowblog") else url)
+        return got
+
+    lane.fetcher.fetch = redirected
+    s = await scoop(lane, "m4", START, "F", quote=ES_QUOTE, quote_en=ES_EN)
+    assert (s.status, s.reason) == ("rejected", "language")
+    assert not [r for r in lane.store.ledger if r.claim_id == s.id]
