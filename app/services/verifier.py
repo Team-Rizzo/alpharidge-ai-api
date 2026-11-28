@@ -462,7 +462,8 @@ class Verifier:
         # An unread scoop is held on its receipt; the claim on its confirming page is judged.
         if result.passed and not result.unread:
             task = judges.task_of(row, judges.CLAIM, row.source_url, row.received_ms,
-                                  final_url=page.final_url or None)
+                                  final_url=page.final_url or None,
+                                  scoop=True if row.route == "scoop" else None)
             verdict = await self.page_verdict(store, row, claim, page, now_ms, task)
             if verdict is None:
                 if len(self._judge_wait) >= self.cache.max_items:
