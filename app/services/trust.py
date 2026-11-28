@@ -518,11 +518,16 @@ class ClaimTrust:
 
 
 async def of_claim(store: Store, registry: TrustRegistry, entities: EntityIndex, claim: Claim,
-                   source: SourceRow, category: str, url: str) -> ClaimTrust:
+                   source: SourceRow, category: str, url: str,
+                   foreign: bool = False) -> ClaimTrust:
     """Trust for a claim's page: the source's trust, official on the primary actor's own site
     or in a filing an actor made under the CIK it carries, and capped on wire pages unless the
     source is officially seeded. An official row with a subject counts as an outlet for claims
-    that don't name it."""
+    that don't name it. Trust holds for English pages: a `foreign` page is a scoop's citation,
+    whatever its source."""
+    if foreign:
+        t = min(trust(source, category), TRUST_BASE_OTHER)
+        return ClaimTrust(round(t, 6), band(t), False)
     link = entities.link(claim.actors[0], claim.event_type) if claim.actors else None
     filer = await registry.filings.filer(claim.actors, url, claim.event_type)
     filer = filer if filer and source is not None and source.status not in BLOCKED else None

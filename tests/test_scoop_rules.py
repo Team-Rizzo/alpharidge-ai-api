@@ -246,17 +246,34 @@ async def test_a_scoop_on_a_page_in_another_language_is_judged_as_a_scoop_and_co
 
 
 @pytest.mark.usefixtures("scoops_on")
-async def test_a_foreign_page_that_turns_out_trusted_is_never_checked_as_a_scoop():
+async def test_a_page_in_another_language_on_a_trusted_site_is_a_scoop():
+    lane = Lane(check=None)
+    await lane.sources()
+    url = "https://newsone.com/F"
+    lane.page(url, ES, published_ms=START - 60_000)
+    s = await lane.submit("m4", START, source_url=url, headline="F deal", quote=ES_QUOTE,
+                          quote_en=ES_EN, actors=actors("QF1", "QF2"))
+    await lane.step(START + 1000)
+    s = lane.store.claims[s.id]
+    assert (s.status, s.route) == ("verified", "scoop")
+    assert s.trust < 0.5 and lane.panel.items[-1].task["scoop"] is True
+    assert not [r for r in lane.store.ledger if r.claim_id == s.id]
+    _, won = await found(lane, s, "https://wiretwo.org/F", START + 50_000, START + 70_000,
+                         deal_page("Company QF1", "Company QF2"))
+    assert won.status == "provisional"
+
+
+@pytest.mark.usefixtures("scoops_on")
+async def test_a_scoop_link_that_lands_on_a_trusted_foreign_page_stays_a_scoop():
     lane = Lane(check=None)
     await lane.sources()
     lane.page("https://newsone.com/F", ES, published_ms=START - 60_000)
     fetch = lane.fetcher.fetch
 
     async def redirected(url):
-        got = await fetch("https://newsone.com/F" if url.startswith("https://lowblog") else url)
-        return got
+        return await fetch("https://newsone.com/F" if url.startswith("https://lowblog") else url)
 
     lane.fetcher.fetch = redirected
     s = await scoop(lane, "m4", START, "F", quote=ES_QUOTE, quote_en=ES_EN)
-    assert (s.status, s.reason) == ("rejected", "language")
+    assert (s.status, s.route) == ("verified", "scoop")
     assert not [r for r in lane.store.ledger if r.claim_id == s.id]

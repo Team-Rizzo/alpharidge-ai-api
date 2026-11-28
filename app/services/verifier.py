@@ -20,7 +20,7 @@ from alpharidge_ai.judge.prompt import failed as judge_failed
 from alpharidge_ai.schema import Claim, category_of, judged
 from alpharidge_ai.schema.types import RELEASE_UNPAID, value_rules
 from alpharidge_ai.verify.check import (
-    REJECTED, UNREAD, CheckResult, check_claim, check_scoop,
+    REJECTED, UNREAD, CheckResult, check_claim, check_scoop, foreign,
 )
 from alpharidge_ai.verify.fetch import BLOCKED, FETCH_FAILED, FetchConfig, FetchedPage, Fetcher
 from alpharidge_ai.verify.release import claim_release
@@ -243,6 +243,10 @@ class Verifier:
                     if f.content_hash == page.content_hash), None)
         return page, rec or await self._record(store, row, page)
 
+    def foreign(self, page: FetchedPage) -> bool:
+        """A page read in another language than the fixed check's."""
+        return bool(page.ok and page.text and foreign(page.text))
+
     def check(self, claim: Claim, page: FetchedPage, received: datetime,
               scoop: bool = False) -> CheckResult:
         """The deterministic check of a page, without the judge; a scoop's may be unread."""
@@ -370,7 +374,7 @@ class Verifier:
 
     async def _retyped(self, store: Store, claim: Claim, page: FetchedPage, source, url: str,
                        received: datetime, now_ms: int, fields: dict,
-                       scoop: bool = False) -> CheckResult:
+                       scoop: bool = False, foreign: bool = False) -> CheckResult:
         """A claim the judge retyped: the fixed check again, then its novelty as that type.
         The stored claim becomes the retyped one; the signed body stays the miner's."""
         result = self.check(claim, page, received, scoop)
@@ -378,7 +382,7 @@ class Verifier:
             return result
         category = category_of(claim.event_type).value
         ct = await trust.of_claim(store, self.registry, self.index(), claim, source, category,
-                                  url)
+                                  url, foreign=foreign)
         async with _placing:
             n = await novelty.place(store, claim, self.index(), self.places, now_ms, ct.t,
                                     ct.filer, self.registry.is_listing(url))
@@ -421,9 +425,14 @@ class Verifier:
         url = (page.ok and page.final_url) or row.source_url
         source = await trust.resolve(store, url, now_ms)
         received = _utc(row.received_ms)
+        # A page in another language is never trusted: a claim on one is a scoop.
+        foreign_page = self.foreign(page)
+        rerouted = foreign_page and row.route == "event"
+        if rerouted:
+            row = replace(row, route="scoop")
         result = await self.check_aside(claim, page, received, scoop=row.route == "scoop")
 
-        fields = {"source_id": source.id}
+        fields = {"source_id": source.id, **({"route": "scoop"} if rerouted else {})}
         contrastive = False
         if result.passed and row.route in PRIZE_ROUTES:
             near = await self._near(store, claim, row, now_ms) if near is None else near
@@ -444,16 +453,13 @@ class Verifier:
         if result.passed and row.route in PRIZE_ROUTES and trust.filing_of(url) is None:
             # An untrusted page that cannot be held as a scoop is not judged.
             ct = await trust.of_claim(store, self.registry, self.index(), claim, source,
-                                      row.category, url)
+                                      row.category, url, foreign=foreign_page)
             why = (await self._untrusted_reason(store, claim, row, now_ms, page)
                    if ct.t < trust.PRIZE_TRUST_MIN else None)
             if why:
                 result = replace(result, verdict=REJECTED, reason=why)
         if result.unread and result.passed and (ct is None or ct.t >= trust.PRIZE_TRUST_MIN):
             result = replace(result, verdict=REJECTED, reason=BLOCKED)
-        # A trusted page wins on its own, so it is never checked as a foreign scoop's.
-        if result.foreign and result.passed and (ct is None or ct.t >= trust.PRIZE_TRUST_MIN):
-            result = replace(result, verdict=REJECTED, reason="language")
         # A claim of a type a release is not paid for, citing a release by its address or its
         # quote's dateline, is turned away without the judge.
         if (result.passed and not result.unread and value_rules(received)
@@ -489,7 +495,8 @@ class Verifier:
             elif verdict.get("retyped"):
                 claim, ct = judged(claim, verdict), None
                 result = await self._retyped(store, claim, page, source, url, received, now_ms,
-                                             fields, scoop=row.route == "scoop")
+                                             fields, scoop=row.route == "scoop",
+                                             foreign=foreign_page)
 
         await store.update_source_fetch(rec.id, verdict=result.verdict, reason=result.reason,
                                         spans=[list(s) for s in result.spans],
@@ -500,7 +507,7 @@ class Verifier:
                                                **({"judge": verdict} if verdict else {})})
         category = fields.get("category", row.category)
         ct = ct or await trust.of_claim(store, self.registry, self.index(), claim, source,
-                                        category, url)
+                                        category, url, foreign=foreign_page)
         fields.update(trust=ct.t, trust_band=ct.band)
         event_id = fields.get("event_id", row.event_id)
         if result.passed and event_id is not None:

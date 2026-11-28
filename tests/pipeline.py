@@ -83,6 +83,9 @@ class Fixed(verifier.Verifier):
         super().__init__(**kw)
         self.passed = passed
 
+    def foreign(self, page):
+        return False
+
     def check(self, claim, page, received, scoop=False):
         if page.unread or not page.ok:
             return super().check(claim, page, received, scoop)
