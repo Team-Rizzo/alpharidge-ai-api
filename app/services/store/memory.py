@@ -1011,3 +1011,6 @@ class MemoryStore:
 
     async def add_enrich_spend(self, day, usd):
         self.spend_rows[day] = self.spend_rows.get(day, 0.0) + usd
+
+    async def read_only_json(self, sql, timeout_ms):
+        raise NotImplementedError("SQL needs Postgres")

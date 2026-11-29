@@ -43,7 +43,7 @@ DB_CONNECTION_LIMIT = os.getenv(
     "EL_DB_READER_CONNECTION_LIMIT" if API_ROLE == "reader" else "EL_DB_CONNECTION_LIMIT", "")
 DB_POOL_TIMEOUT_S = os.getenv("EL_DB_POOL_TIMEOUT_S", "")
 READER_ROUTES = (r"/health", r"/claims", r"/claims/\d+", r"/events(/.*)?", r"/entities/.+", r"/feed",
-                 r"/dashboard/.+")
+                 r"/dashboard/.+", r"/priorwire/snapshot")
 
 # Validator settings served on /config/subnet from VALIDATOR_<KEY> env vars, when set.
 # The judge endpoint and model go to REVERIFY_VALIDATORS only.
@@ -275,6 +275,16 @@ def missing_private() -> list[str]:
 # Product API keys from the environment, as sha256 hex; more live in the api_key table.
 PRODUCT_API_KEYS: set[str] = {hashlib.sha256(k.encode()).hexdigest()
                               for k in _csv("PRODUCT_API_KEYS")}
+
+
+# PriorWire's server keys (GET /priorwire/snapshot), one per consumer, as "name:sha256hex" so the
+# keys themselves never sit in the environment. Removing an entry and restarting revokes it.
+PRIORWIRE_KEYS: dict[str, str] = {h.strip().lower(): n.strip() for n, _, h in
+                                  (e.partition(":") for e in _csv("PRIORWIRE_KEYS")) if n and h}
+# When a report's link and quote reach PriorWire: "settle" (once its claim settles, as on the
+# product API) or "now".
+PRIORWIRE_SOURCES = _el("PRIORWIRE_SOURCES", "settle", str)
+PRIORWIRE_CACHE_S = _el("PRIORWIRE_CACHE_S", 60)
 
 
 # Event enrichment (app/services/enrich.py): off until EL_ENRICH_OPENROUTER_KEY is set, a key

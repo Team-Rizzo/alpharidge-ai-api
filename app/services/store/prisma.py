@@ -1368,6 +1368,14 @@ class PrismaStore:
             "JOIN events e ON e.id = x.event_id WHERE x.event_id = $1", event_id)
         return _enrich_from(rows[0]) if rows else None
 
+    async def read_only_json(self, sql, timeout_ms):
+        async with self.db.tx(**_tx_limits(timeout_ms + 5_000)) as tx:
+            await tx.execute_raw("SET TRANSACTION READ ONLY")
+            await tx.execute_raw(f"SET LOCAL statement_timeout = {int(timeout_ms)}")
+            rows = await tx.query_raw(sql)
+        value = next(iter(rows[0].values())) if rows else None
+        return json.loads(value) if isinstance(value, str) else value
+
     async def enrich_spend(self, day):
         rows = await self.db.query_raw(
             "SELECT usd FROM enrichment_spend WHERE day = $1::date", day.isoformat())
