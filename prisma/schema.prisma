@@ -1583,6 +1583,9 @@ model Analysis {
   sentimentScore        Float?                      @map("sentiment_score")
   country               String?
   region                String?
+  locality              String?
+  site                  String?
+  placeKind             String?                     @map("place_kind")
   embedding             Unsupported("vector(384)")?
   marketSentiment       String?                     @map("market_sentiment")
   overallSentimentScore Float?                      @map("overall_sentiment_score")

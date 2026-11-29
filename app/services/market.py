@@ -69,6 +69,17 @@ ASSET = {"about": "choice", "direction": "choice", "magnitude": "choice"}
 _OPTIONS = {"about": {"primary", "material", "passing", "not_this"},
             "direction": {"bullish", "bearish"}}
 FIELDS = ("summary", "sentiment", "country", "region")
+# Fields the prompt may leave out, asked as these then (as in enrich.SYSTEM).
+_TEXT = {"type": ["string", "null"]}
+PLACE = {"locality": {**_TEXT, "description": "The most specific named populated place (city, "
+                      "town, district) in English, when country is set and the text names one, "
+                      "else null; country, region and locality are one place."},
+         "site": {**_TEXT, "description": "A named site there (port, plant, stadium, airport, "
+                  "data centre, headquarters building), else null."},
+         "place_kind": {"type": ["string", "null"], "enum": ["event", "organization", None],
+                        "description": "event: the place is where the event physically "
+                        "happens; organization: the event is not tied to a place and it is "
+                        "where the main subject is based; null when unknown."}}
 _PROMPT_KEYS = ("version", "system", "state", "unknown_date", "header", "question", "kinds",
                 "yes_when", "no_when", "option", "noul_description", "schema_name",
                 "questions_key", "fields")
@@ -309,6 +320,7 @@ def response_format(data: MarketData, qs: Dict[str, Question]) -> dict:
             answers[name] = {"type": "object", "additionalProperties": False,
                              "properties": opts, "required": list(opts)}
     props = {f: p["fields"][f] for f in FIELDS}
+    props.update({f: p["fields"].get(f) or d for f, d in PLACE.items()})
     props[p["questions_key"]] = {"type": "object", "additionalProperties": False,
                                  "properties": answers, "required": list(answers)}
     return {"type": "json_schema", "json_schema": {

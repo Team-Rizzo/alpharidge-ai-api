@@ -407,6 +407,9 @@ class AnalysisRow:
     sentiment_score: Optional[float] = None
     country: Optional[str] = None
     region: Optional[str] = None
+    locality: Optional[str] = None
+    site: Optional[str] = None
+    place_kind: Optional[str] = None
     cost_usd: float = 0.0
     error: Optional[str] = None
     done_ms: Optional[int] = None

@@ -18,9 +18,11 @@ DAY = enrich.utc_day(T0)
 
 
 def _luna(country="US", region="California", label="positive", score=0.5,
-          summary="Acme bought Beta on 1 Nov."):
+          summary="Acme bought Beta on 1 Nov.", locality="San Jose", site=None,
+          place_kind="organization"):
     return {"summary": summary, "sentiment": {"label": label, "score": score},
-            "country": country, "region": region}
+            "country": country, "region": region, "locality": locality, "site": site,
+            "place_kind": place_kind}
 
 
 class Fake:
@@ -172,15 +174,26 @@ def test_parse_keeps_the_place_as_given(country, region, want):
     assert got["summary"] == "Acme bought Beta on 1 Nov." and got["sentiment"] == "positive"
 
 
+def test_parse_keeps_a_place_only_with_a_country():
+    got = enrich.parse(_luna(locality="  San   Jose ", site="Port of Oakland", place_kind="event"))
+    assert (got["locality"], got["site"], got["place_kind"]) == (
+        "San Jose", "Port of Oakland", "event")
+    got = enrich.parse(_luna(country=None))
+    assert (got["locality"], got["site"], got["place_kind"]) == (None, None, None)
+    assert enrich.parse(_luna(locality=7, place_kind="city"))["locality"] is None
+    assert enrich.parse(_luna(place_kind="city"))["place_kind"] is None
+
+
 def test_prompt_nulls_country_for_several_countries():
     assert "two or more countries" in enrich.SYSTEM and "not where the" in enrich.SYSTEM
 
 
 def test_parse_drops_malformed_fields():
     got = enrich.parse({"summary": "  A  b ", "sentiment": {"label": "great", "score": 9},
-                        "country": "USA", "region": "Ohio"})
+                        "country": "USA", "region": "Ohio", "locality": "Akron",
+                        "site": "Plant 2", "place_kind": "event"})
     assert got == {"summary": "A b", "sentiment": None, "score": None, "country": None,
-                   "region": None}
+                   "region": None, "locality": None, "site": None, "place_kind": None}
     assert enrich.parse({"sentiment": {"label": "negative", "score": -3}})["score"] == -1.0
 
 
@@ -207,7 +220,8 @@ async def test_enriches_an_event_with_pinned_capped_requests(on):
     assert emb["provider"]["max_price"] == {"prompt": s["EMBED_MAX_PROMPT"]}
     assert product.enrichment_json(row) == {
         "summary": "Acme bought Beta on 1 Nov.", "sentiment": {"label": "positive", "score": 0.5},
-        "country": "US", "region": "California"}
+        "country": "US", "region": "California", "locality": "San Jose", "site": None,
+        "place_kind": "organization"}
 
     assert await _run(store, on) == 0
     assert len(on.calls("completions")) == 1

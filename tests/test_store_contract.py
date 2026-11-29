@@ -591,15 +591,17 @@ async def test_analysis_rows_claim_finish_and_spend(store):
     done = AnalysisRow(subject_kind=EVENT, subject_id=rep, status="done", attempts=1,
                        run_ms=base, confidence="reported", summary="Acme bought Beta.",
                        sentiment="positive", sentiment_score=0.4, country="US", region="Ohio",
-                       cost_usd=0.00024, done_ms=base + 8, market=market,
+                       locality="Akron", site="Plant 2", place_kind="event", cost_usd=0.00024, done_ms=base + 8, market=market,
                        analysis_version="market:v1", model="m/one", transport="chat")
     assert not await store.finish_analysis(AnalysisRow(**{**done.__dict__, "attempts": 2}))
     assert await store.finish_analysis(done, [0.5] * 384)
     assert not await store.finish_analysis(done)
     got = await store.get_analysis(EVENT, rep)
     assert (got.status, got.summary, got.sentiment, got.sentiment_score, got.country,
-            got.region, got.cost_usd, got.analysis_version, got.model) == (
-        "done", "Acme bought Beta.", "positive", 0.4, "US", "Ohio", 0.00024, "market:v1",
+            got.region, got.locality, got.site, got.place_kind, got.cost_usd,
+            got.analysis_version, got.model) == (
+        "done", "Acme bought Beta.", "positive", 0.4, "US", "Ohio", "Akron", "Plant 2", "event",
+        0.00024, "market:v1",
         "m/one")
     now = time.time_ns() // 1_000_000
     assert got.done_ms == (pytest.approx(now, abs=60_000) if hasattr(store, "db") else base + 8)

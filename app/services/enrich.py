@@ -53,7 +53,8 @@ REFUSED_ALARM_S = 3600
 SYSTEM = (
     "You enrich one news event from the page text. Reply with JSON only: "
     '{"summary": str, "sentiment": {"label": "positive"|"negative"|"neutral"|"mixed", '
-    '"score": float}, "country": str|null, "region": str|null}. '
+    '"score": float}, "country": str|null, "region": str|null, "locality": str|null, "site": str|null, '
+    '"place_kind": "event"|"organization"|null}. '
     "summary: 1-2 factual sentences on what happened, who, and when, from the page only. "
     "sentiment: tone of the event for its main subject, score -1 to 1. "
     "country: ISO 3166-1 alpha-2 of the country where the event happens: where the company, "
@@ -61,7 +62,17 @@ SYSTEM = (
     "only when the event genuinely involves two or more countries as parties (one country "
     "sanctioning a company in another, a company buying one in another country) or is global. "
     "region: first-level subdivision (state, province) in English when country is set and the "
-    "page names one, else null.")
+    "page names one, else null. "
+    "locality: the most specific named populated place (city, town, district) in English, "
+    "when country is set and the page names one, else null. site: a named site there (port, "
+    "plant, stadium, airport, data centre, headquarters building), else null. country, region "
+    "and locality are one place. place_kind: \"event\" when that place is where the event "
+    "physically happens (a fire, match, election, strike, outage), \"organization\" when the "
+    "event is not tied to a place and it is where the main subject is based (earnings, launch, "
+    "executive change), null when unknown.")
+# The place fields beyond country and region, and the kinds of place.
+PLACE = ("locality", "site", "place_kind")
+PLACE_KINDS = ("event", "organization")
 
 
 class CallFailed(Exception):
@@ -242,8 +253,12 @@ def parse(out: dict) -> dict:
     country = country if country and re.fullmatch(r"[A-Z]{2}", country) else None
     region = out.get("region")
     region = " ".join(region.split())[:100] if isinstance(region, str) and country else None
+    place = {f: " ".join(out[f].split())[:100] or None
+             if isinstance(out.get(f), str) and country else None for f in PLACE[:2]}
+    kind = out.get("place_kind")
+    place["place_kind"] = kind if kind in PLACE_KINDS and country else None
     return {"summary": summary or None, "sentiment": label, "score": score,
-            "country": country, "region": region or None}
+            "country": country, "region": region or None, **place}
 
 
 # Which events and feed items
@@ -515,6 +530,7 @@ async def enrich_one(store: Store, router: Router, spend: Spend, row: AnalysisRo
     done = replace(row, status=DONE, confidence=ev.confidence if ev is not None else None,
                    summary=out["summary"], sentiment=out["sentiment"],
                    sentiment_score=out["score"], country=out["country"], region=out["region"],
+                   **{f: out[f] for f in PLACE},
                    cost_usd=row.cost_usd + cost, error=error, done_ms=now_ms, market=fields,
                    analysis_version=version, model=c["MODEL"], transport="chat")
     if not await store.finish_analysis(done, vec):

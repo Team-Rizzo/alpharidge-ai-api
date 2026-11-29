@@ -1348,13 +1348,14 @@ class PrismaStore:
         market = [m.get(f) for f in _MARKET_SET]
         market = [json.dumps(v) if f in _MARKET_JSON and v is not None else v
                   for f, v in zip(_MARKET_SET, market)]
-        n0 = 16
+        n0 = 19
         sets = ", ".join(f"{f} = ${n0 + i}{_MARKET_CASTS.get(f, '')}"
                          for i, f in enumerate(_MARKET_SET))
         async with self.transaction() as tx:
             n = await tx.db.execute_raw(
                 "UPDATE analysis SET status = $4, confidence = $5, summary = $6, sentiment = $7, "
                 "sentiment_score = $8, country = $9, region = $10, cost_usd = $11, error = $12, "
+                "locality = $16, site = $17, place_kind = $18, "
                 "locked_at = NULL, done_at = clock_timestamp(), "
                 "analysis_version = $13, model = $14, transport = $15, "
                 f"embedding = COALESCE(${n0 + len(_MARKET_SET)}::text::vector, embedding), "
@@ -1365,7 +1366,8 @@ class PrismaStore:
                 row.subject_kind, int(row.subject_id), row.attempts, row.status, row.confidence,
                 row.summary, row.sentiment, row.sentiment_score, row.country, row.region,
                 float(row.cost_usd), row.error, row.analysis_version, row.model,
-                row.transport, *market, vec, json.dumps(list(m.get("mentioned_assets") or ())))
+                row.transport, row.locality, row.site, row.place_kind, *market, vec,
+                json.dumps(list(m.get("mentioned_assets") or ())))
             if not n:
                 return False
             if row.subject_kind == "event":
@@ -1446,6 +1448,7 @@ class PrismaStore:
             d.update(subject_kind=a.subject_kind, subject_id=a.subject_id, done_ms=a.done_ms,
                      confidence=a.confidence, summary=a.summary, sentiment=a.sentiment,
                      sentiment_score=a.sentiment_score, country=a.country, region=a.region,
+                     locality=a.locality, site=a.site, place_kind=a.place_kind,
                      cost_usd=a.cost_usd, analysis_version=a.analysis_version, model=a.model,
                      transport=a.transport, mentioned_assets=a.market.get("mentioned_assets") or [],
                      embedding=json.loads(r["vec"]) if r.get("vec") else None,
@@ -1674,7 +1677,8 @@ _MARKET_CASTS = {"overall_sentiment_score": "::double precision", "sector_id": "
 _ANALYSIS_COLS = (
     "x.subject_kind, x.subject_id, x.status, x.backfill, x.attempts, "
     "(extract(epoch FROM x.run_at) * 1000)::bigint AS run_ms, x.confidence, x.summary, "
-    "x.sentiment, x.sentiment_score, x.country, x.region, x.cost_usd, x.error, "
+    "x.sentiment, x.sentiment_score, x.country, x.region, x.locality, x.site, x.place_kind, "
+    "x.cost_usd, x.error, "
     "(extract(epoch FROM x.done_at) * 1000)::bigint AS done_ms, x.analysis_version, x.model, "
     "x.transport, " + ", ".join(f"x.{f}" for f in MARKET_FIELDS))
 
@@ -1701,7 +1705,8 @@ def _analysis_from(r: dict) -> AnalysisRow:
         backfill=bool(r["backfill"]), attempts=int(r["attempts"]), run_ms=int(r["run_ms"]),
         confidence=r.get("confidence"), summary=r.get("summary"), sentiment=r.get("sentiment"),
         sentiment_score=r.get("sentiment_score"), country=r.get("country"),
-        region=r.get("region"), cost_usd=float(r.get("cost_usd") or 0.0), error=r.get("error"),
+        region=r.get("region"), locality=r.get("locality"), site=r.get("site"),
+        place_kind=r.get("place_kind"), cost_usd=float(r.get("cost_usd") or 0.0), error=r.get("error"),
         done_ms=_int(r.get("done_ms")), market=market,
         analysis_version=r.get("analysis_version"), model=r.get("model"),
         transport=r.get("transport"))

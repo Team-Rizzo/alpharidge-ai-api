@@ -92,10 +92,12 @@ async def test_detail_serves_enrichment(api):
     (row,) = await lane.store.take_analyses(EVENT, 1, 60_000, SEEN, False)
     await lane.store.finish_analysis(AnalysisRow(
         subject_kind=EVENT, subject_id=eid, status="done", attempts=row.attempts,
-        summary="Acme bought Beta.", sentiment=None, country="US", region="Delaware"))
+        summary="Acme bought Beta.", sentiment=None, country="US", region="Delaware",
+        locality="Wilmington", place_kind="organization"))
     assert client.get(f"/events/{eid}", headers=KEY).json()["enrichment"] == {
         "summary": "Acme bought Beta.", "sentiment": None, "country": "US",
-        "region": "Delaware"}
+        "region": "Delaware", "locality": "Wilmington", "site": None,
+        "place_kind": "organization"}
 
 
 @pytest.mark.usefixtures("scoops_on")

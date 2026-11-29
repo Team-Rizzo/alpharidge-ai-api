@@ -76,7 +76,8 @@ class Fake:
                                              "usage": usage})
         out = {"summary": "Zorquix agreed a deal.", "sentiment": {"label": "positive",
                                                                   "score": 0.6},
-               "country": "US", "region": None}
+               "country": "US", "region": None, "locality": "Austin", "site": None,
+               "place_kind": "organization"}
         if body["response_format"]["type"] == "json_schema":
             schema = body["response_format"]["json_schema"]["schema"]
             out["answers"] = {**_answers(schema["properties"]["answers"]["properties"]),
@@ -215,7 +216,8 @@ async def test_market_path_stores_fields_raw_answers_and_candidates(on):
     rf = chat["response_format"]["json_schema"]
     assert rf["strict"] and rf["name"] == "test_schema"
     assert set(rf["schema"]["required"]) == {"summary", "sentiment", "country", "region",
-                                              "answers"}
+                                              "locality", "site", "place_kind", "answers"}
+    assert rf["schema"]["properties"]["place_kind"] == market.PLACE["place_kind"]
     assert {"a0_about", "a0_direction", "a0_magnitude", "market_relevant"} <= set(
         rf["schema"]["properties"]["answers"]["required"])
     assert chat["messages"][0]["content"] == "TEST SYSTEM"
@@ -445,7 +447,8 @@ async def test_analysis_pages_by_cursor_with_the_documented_shape(api, on):
     assert feed_item["outlet"] == "Wire Example" and feed_item["event"] is None
     want = {"subject_kind", "subject_id", "url", "title", "outlet", "published_at",
             "first_seen_at", "done_at", "lang", "confidence", "summary", "sentiment",
-            "sentiment_score", "country", "region", "market_sentiment",
+            "sentiment_score", "country", "region", "locality", "site", "place_kind",
+            "market_sentiment",
             "overall_sentiment_score", "sector_symbol", "sector_id", "impact_level",
             "content_type", "factual_confidence", "event_type", "primary_geo",
             "market_relevant", "is_sponsored", "credibility_flag", "staleness_flag",
