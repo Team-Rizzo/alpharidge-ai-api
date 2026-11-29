@@ -279,6 +279,43 @@ def test_candidates_by_name_ticker_cashtag_and_exchange():
     assert data.finder.find("x", "nothing here", 12) == []
 
 
+def _profiles():
+    with open(os.path.join(FIXTURES, "profiles.json")) as f:
+        return [tuple(r) for r in json.load(f)]
+
+
+def test_company_profiles_add_names_the_lists_lack():
+    data = market.load(FIXTURES, _profiles())
+    found = data.finder.find("Quazzle Robotics and MaxTron rise", "Plainly fell; Labs too.", 12)
+    assert [(c.asset.symbol, c.via) for c in found] == [("MXTN", "ticker"), ("QQZZ", "name")]
+    assert data.finder.by_symbol["ZQXS"].name == "Zorquix Systems"
+    assert data.profiles == 5 and data.finder.by_symbol["PLNX"].asset_class == "equity"
+
+
+async def test_profiles_refresh_and_a_failed_read_keeps_the_lists(on, monkeypatch):
+    warned = []
+    monkeypatch.setattr(market.logger, "warning", warned.append)
+    assert await market.refresh_profiles() == 0
+    monkeypatch.setitem(config.MARKET, "PROFILE_DATABASE_URL", "postgresql://profiles.test/db")
+    urls = []
+
+    async def fetch(url):
+        urls.append(url)
+        return _profiles()
+    monkeypatch.setattr(market, "fetch_profiles", fetch)
+    assert await market.refresh_profiles() == 5
+    assert market.get().finder.find("Quazzle Robotics", "", 5)[0].asset.symbol == "QQZZ"
+
+    async def down(url):
+        raise OSError("refused")
+    monkeypatch.setattr(market, "fetch_profiles", down)
+    assert await market.refresh_profiles() == 0
+    assert await market.refresh_profiles() == 0
+    assert market.get().finder.find("Quazzle Robotics", "", 5)[0].asset.symbol == "QQZZ"
+    assert len(warned) == 1 and "profiles unavailable (OSError)" in warned[0]
+    assert all("profiles.test" not in w for w in warned)
+
+
 async def test_market_answers_normalise():
     qs = {"p": market.Question("noul", "x"), "c": market.Question("choice", "x",
                                                                    options={"a": "", "b": ""})}

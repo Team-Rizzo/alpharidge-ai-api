@@ -3,7 +3,8 @@
 A match is only a candidate: the market questions then say whether the text really refers to
 that asset. Exchange-qualified tickers ("(EXCH: XYZ)") are candidates too, named by the
 ticker alone when the lists do not know them. The lists, the words too common to match on and
-the exchange prefixes come from the market data folder (app/services/market.py).
+the exchange prefixes come from the market data folder (app/services/market.py), and further
+equity names, when set, from a company profile table read only (EL_MARKET_PROFILE_DATABASE_URL).
 """
 
 from __future__ import annotations
@@ -15,6 +16,26 @@ from typing import Dict, List, Optional, Sequence
 _PAREN = re.compile(r"\(([A-Z]{2,5})\)")
 _TITLE_LEAD = re.compile(r"^([A-Z]{2,5}):\s")
 _CASHTAG = re.compile(r"(?<![\w$])\$([A-Z]{1,6})(?![\w])")
+# Legal suffixes dropped from a profile's company name before it is matched.
+_SUFFIX = re.compile(
+    r"(?:,?\s+(?:inc\.?|incorporated|corp\.?|corporation|co\.?|company|holdings?|group|plc|"
+    r"ltd\.?|limited|n\.v\.|s\.a\.|ag|se|lp|l\.p\.|llc|trust|bancorp|class [a-c]|"
+    r"common stock|ordinary shares|adr|& co\.?|the))+\s*$", re.IGNORECASE)
+
+
+def clean_name(name: str) -> str:
+    """A company name without brackets, a leading "the" or legal suffixes."""
+    out = re.sub(r"\(.*?\)", "", name or "").strip()
+    out = re.sub(r"^the\s+", "", out, flags=re.IGNORECASE)
+    prev = None
+    while prev != out:
+        prev, out = out, _SUFFIX.sub("", out).strip(" ,.")
+    return out
+
+
+def distinctive(word: str) -> bool:
+    """A one-word name safe to match alone: it has a digit or an inner capital."""
+    return any(ch.isdigit() for ch in word) or any(ch.isupper() for ch in word[1:])
 
 
 @dataclass(frozen=True)
@@ -54,10 +75,11 @@ def _alt(keys) -> str:
 
 class Finder:
     """An index over asset lists (each a list of dicts with symbol, name, asset_class,
-    yahoo_ticker, sector, unique_identifiers and case_sensitive_identifiers)."""
+    yahoo_ticker, sector, unique_identifiers and case_sensitive_identifiers), then company
+    profiles as (ticker, company name, sector) for symbols the lists do not have."""
 
     def __init__(self, lists: Sequence[list], too_common: Sequence[str],
-                 exchanges: Sequence[str]):
+                 exchanges: Sequence[str], profiles: Sequence[tuple] = ()):
         common = {str(w).lower() for w in too_common}
         self.by_symbol: Dict[str, Asset] = {}
         self.insensitive: Dict[str, str] = {}
@@ -83,6 +105,18 @@ class Finder:
                         self.sensitive.setdefault(str(ident), sym)
                 if len(sym) >= 3 and sym.isalpha() and cls == "equity":
                     self.sensitive.setdefault(sym, sym)
+        for sym, name, sector in profiles:
+            if sym in self.by_symbol:
+                continue
+            self.by_symbol[sym] = Asset(sym, name, "equity", sym, sector)
+            clean = clean_name(name)
+            if not clean or clean.lower() in common:
+                continue
+            if " " in clean:
+                if len(clean) >= 6:
+                    self.insensitive.setdefault(clean.lower(), sym)
+            elif len(clean) >= 4 and distinctive(clean):
+                self.sensitive.setdefault(clean, sym)
         never = r"(?!)"
         self.rx_i = re.compile(rf"(?<![\w$])(?:{_alt(self.insensitive) or never})(?![\w])",
                                re.IGNORECASE)

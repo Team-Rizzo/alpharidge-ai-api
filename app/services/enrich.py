@@ -532,6 +532,8 @@ async def run_forever(store: Store) -> None:
     check_settings()
     router, spend, last_discover = make_router(), Spend(store), 0.0
     data = market.get()
+    await market.refresh_profiles()
+    last_profiles = time.monotonic()
     logger.info(f"[ENRICH] on: {config.ENRICH['MODEL']}, cap "
                 f"${config.ENRICH['DAILY_USD']:.2f}/day events, "
                 f"${config.ENRICH['FEED_DAILY_USD']:.2f}/day feed items, market "
@@ -539,6 +541,10 @@ async def run_forever(store: Store) -> None:
     while True:
         try:
             now_ms = _now_ms()
+            every = config.MARKET["PROFILE_REFRESH_S"]
+            if every > 0 and time.monotonic() - last_profiles >= every:
+                last_profiles = time.monotonic()
+                await market.refresh_profiles()
             if time.monotonic() - last_discover >= DISCOVER_S:
                 last_discover = time.monotonic()
                 await discover(store, now_ms)

@@ -5,7 +5,10 @@ Everything worded is private and read from EL_MARKET_DATA_DIR: the questions
 (questions.json), the system prompt and how the state and questions are rendered
 (market_prompt.json), the asset lists and ticker rules (ticker_rules.json and the files it
 names) and the sector ids (sectors.json). With the folder unset, or a file missing, unreadable
-or malformed, one warning is logged and analysis keeps to the basic fields.
+or malformed, one warning is logged and analysis keeps to the basic fields. Equity names from a
+company profile table join the candidates when EL_MARKET_PROFILE_DATABASE_URL is set, read
+in a read-only transaction when the worker starts and every EL_MARKET_PROFILE_REFRESH_S (0:
+never again); without them, or when the read fails, the lists alone are used.
 
 A yes/no ("noul") question is answered with one probability, a choice question with a
 distribution over its options. The answers are normalised (clamped, renormalised) and stored as
@@ -14,13 +17,14 @@ they are; the thresholds below turn them into fields.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import re
-from dataclasses import dataclass
-from datetime import datetime, timezone
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Dict, List, Optional
+from typing import Dict, List, Optional, Sequence
 
 from app import config
 from app.services.tickers import Candidate, Finder
@@ -85,6 +89,10 @@ class MarketData:
     prompt: dict
     finder: Finder
     sector_ids: Dict[str, int]
+    lists: list = field(default_factory=list)
+    too_common: tuple = ()
+    exchanges: tuple = ()
+    profiles: int = 0
 
 
 def _read(folder: Path, name: str):
@@ -123,7 +131,7 @@ def _check_questions(book: dict) -> None:
         raise Malformed("questions.json: options the fields need are missing")
 
 
-def load(folder: str) -> MarketData:
+def load(folder: str, profiles: Sequence[tuple] = ()) -> MarketData:
     """The market data in `folder`; Malformed when anything needed is missing or wrong."""
     path = Path(folder)
     book = _read(path, "questions.json")
@@ -137,15 +145,17 @@ def load(folder: str) -> MarketData:
     if not isinstance(rules, dict) or not rules.get("asset_files"):
         raise Malformed("ticker_rules.json: needs asset_files")
     lists = [_items(_read(path, f)) for f in rules["asset_files"]]
+    common, exchanges = tuple(rules.get("too_common") or ()), tuple(rules.get("exchanges") or ())
     try:
-        finder = Finder(lists, rules.get("too_common") or (), rules.get("exchanges") or ())
+        finder = Finder(lists, common, exchanges, profiles)
     except re.error as e:
         raise Malformed(f"ticker_rules.json: {e}") from None
     sectors = {str(s.get("symbol")): int(s["id"]) for s in _items(_read(path, "sectors.json"))
                if isinstance(s, dict) and s.get("symbol") and isinstance(s.get("id"), int)}
     return MarketData(version=f"market:{book['version']}:{prompt['version']}",
                       article=book["article"], asset=book["asset"], prompt=prompt,
-                      finder=finder, sector_ids=sectors)
+                      finder=finder, sector_ids=sectors, lists=lists, too_common=common,
+                      exchanges=exchanges, profiles=len(profiles))
 
 
 _loaded: Dict[str, Optional[MarketData]] = {}
@@ -172,6 +182,54 @@ def get() -> Optional[MarketData]:
 
 def reset() -> None:
     _loaded.clear()
+    _warned.clear()
+
+
+# Company profiles
+
+PROFILE_SQL = (
+    "SELECT ticker, company_name, sector FROM company_profile "
+    "WHERE company_name IS NOT NULL AND ticker ~ '^[A-Z][A-Z0-9.\\-]{0,6}$'")
+PROFILE_TIMEOUT_MS = 30_000
+_warned: set = set()
+
+
+async def fetch_profiles(url: str) -> List[tuple]:
+    """(ticker, company name, sector) rows, read in a read-only transaction."""
+    from prisma import Prisma
+
+    db = Prisma(datasource={"url": url})
+    await db.connect()
+    try:
+        async with db.tx(timeout=timedelta(milliseconds=PROFILE_TIMEOUT_MS + 5_000)) as tx:
+            await tx.execute_raw("SET TRANSACTION READ ONLY")
+            await tx.execute_raw(f"SET LOCAL statement_timeout = {PROFILE_TIMEOUT_MS}")
+            rows = await tx.query_raw(PROFILE_SQL)
+    finally:
+        await db.disconnect()
+    return [(str(r["ticker"]), str(r["company_name"]), r.get("sector")) for r in rows]
+
+
+async def refresh_profiles() -> int:
+    """Rebuild the candidate index with the profile table's names; returns how many were
+    read. Any failure keeps the index as it was, with one warning."""
+    url = config.MARKET["PROFILE_DATABASE_URL"]
+    data = get()
+    if not url or data is None:
+        return 0
+    try:
+        rows = await fetch_profiles(url)
+        finder = await asyncio.to_thread(Finder, data.lists, data.too_common, data.exchanges,
+                                         rows)
+    except Exception as e:
+        if "profiles" not in _warned:
+            _warned.add("profiles")
+            logger.warning(f"[MARKET] company profiles unavailable ({type(e).__name__}): "
+                           f"asset lists only")
+        return 0
+    data.finder, data.profiles = finder, len(rows)
+    logger.info(f"[MARKET] {len(rows)} company profiles, {len(finder.by_symbol)} assets")
+    return len(rows)
 
 
 # Questions and the request
