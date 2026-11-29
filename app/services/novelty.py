@@ -458,17 +458,27 @@ def _sides_meet(ident: Identity, cand: EventRecord) -> bool:
             and all(_side_meets(side, cand.subject_keys) for side in ident.sides))
 
 
+def _one_team(ident: Identity, cand: EventRecord) -> bool:
+    """An event of the type within a day that names no team but the claim's sides: one opened
+    from a claim that gave a single side."""
+    names = [k for k in cand.subject_keys if k.startswith("name:")]
+    return (bool(names) and cand.event_type == ident.event_type.value
+            and ident.event_date is not None
+            and abs((cand.event_date - ident.event_date).days) <= 1
+            and all(any(_side_meets((k,), side) for side in ident.sides) for k in names))
+
+
 def _matches(ident: Identity, cand: EventRecord, subject: Optional[frozenset] = None,
              rules: bool = False, sides: bool = False) -> bool:
     """Same type group, same main subject and a matching place. Under the newer rules the
     subject also meets by another form of its name (and a person by surname), and a
     two-sided event needs both sides on the day. `sides`: a claim that gives both sides
-    needs both on the day."""
+    needs both on the day, unless the event names only one of them."""
     spec = TYPE_SPEC.get(_type(cand.event_type))
     if spec is None:
         return False
     if ident.event_type.value in TWO_SIDED and (rules or sides and len(ident.sides) == 2):
-        return _sides_meet(ident, cand)
+        return _sides_meet(ident, cand) or not rules and _one_team(ident, cand)
     subject = ident.subject if subject is None else subject
     meets = bool(subject & set(cand.subject_keys))
     if rules and not meets:
@@ -647,7 +657,8 @@ async def near_events(store: Store, claim: Claim, entities: EntityIndex, places:
                   and len(ident.sides) == 2)
     found = await _candidates(store, claim, ident)
     return [e for e in found if e.confidence != "line" and e.id not in skip
-            and not (other_game and e.event_type in TWO_SIDED and not _sides_meet(ident, e))]
+            and not (other_game and e.event_type in TWO_SIDED and not _sides_meet(ident, e)
+                     and not _one_team(ident, e))]
 
 
 async def find_known(store: Store, claim: Claim, entities: EntityIndex,

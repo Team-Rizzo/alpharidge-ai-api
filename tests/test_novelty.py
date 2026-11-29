@@ -420,6 +420,18 @@ async def test_a_match_result_with_both_sides_meets_only_that_game(entities, sid
     assert [e.id for e in near] == [first.id]
 
 
+async def test_a_one_team_event_within_a_day_still_takes_both_sides(entities, sides):
+    score = [{"field": "score", "value": "2-1"}]
+    store = MemoryStore()
+    first = await index(store, Claim(**_event("match_result", ["Bruins"], "team", score)),
+                        entities)
+    both = _event("match_result", ["Flames", "Boston Bruins"], "team", score, day=1)
+    n = await _decide(store, both, entities)
+    assert (n.state, n.event_id) == ("known", first.id)
+    later = _event("match_result", ["Canucks", "Bruins"], "team", score, day=4)
+    assert (await _decide(store, later, entities)).state == "new"
+
+
 async def test_without_the_start_both_sides_find_any_game_of_one(entities):
     score = [{"field": "score", "value": "2-1"}]
     store = MemoryStore()
