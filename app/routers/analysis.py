@@ -5,7 +5,9 @@ Query: since (a cursor from a previous page's "next"; absent from the start), ki
 feed_item; absent for both), limit (default 200, at most 500). A cursor is
 "<done_at_ms>:<subject_kind>:<subject_id>"; items come in (done_at, subject_kind, subject_id)
 order after it. "next" is the last item's cursor, or `since` again when the page is empty, so
-a client polls with it.
+a client polls with it. A row is listed once it was saved five minutes ago (store.DONE_LAG_MS),
+and an event's only while it is published and not held; an event shown again after a hold is
+saved again, so it comes once more after the cursor.
 
     {"items": [{
         "subject_kind": "event" | "feed_item",

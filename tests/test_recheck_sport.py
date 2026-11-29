@@ -297,3 +297,31 @@ async def test_hide_and_unhide_in_either_store(any_store):
     assert [(r.kind, r.payload) for r in feed] == [
         (product.EVENT, {}), (product.MARKED, {"marked": rs.OFF_TYPE}),
         (product.MARKED, {"marked": None})]
+
+
+async def test_an_event_shown_again_is_served_again_on_analysis(any_store):
+    import time
+
+    from app.services.store import EVENT, AnalysisRow
+    from app.services.store.rows import DONE_LAG_MS
+    store = any_store
+    ev = await store.add_event(EventRecord("award", "sports", date(2026, 10, 13),
+                                           "fp-" + uuid.uuid4().hex, confidence="reported"))
+    await store.update_event(ev.id, publish_ms=T0, first_seen_ms=T0)
+    assert not await store.touch_analysis(EVENT, ev.id)
+    await store.add_analyses(EVENT, [ev.id], T0)
+    (row,) = [r for r in await store.take_analyses(EVENT, 500, 1000, T0, False)
+              if r.subject_id == ev.id]
+    await store.finish_analysis(AnalysisRow(**{**row.__dict__, "status": "done",
+                                               "summary": "s", "done_ms": T0}))
+    await rs.hide(store, await store.get_event(ev.id), NOW)
+    before = (await store.get_analysis(EVENT, ev.id)).done_ms
+    await rs.unhide(store, await store.get_event(ev.id), NOW + 1)
+    after = (await store.get_analysis(EVENT, ev.id)).done_ms
+    now = time.time_ns() // 1_000_000
+    assert after >= before and after == pytest.approx(now, abs=60_000)
+    if not hasattr(store, "db"):
+        # Postgres lists by its own clock, five minutes on.
+        page = await store.analysis_page(EVENT, (after - 1, EVENT, 0), 500,
+                                         after + DONE_LAG_MS + 1)
+        assert ev.id in [d["subject_id"] for d in page]

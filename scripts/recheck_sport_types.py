@@ -42,7 +42,7 @@ import httpx  # noqa: E402
 from alpharidge_ai.judge import prompt  # noqa: E402
 from alpharidge_ai.schema import Claim  # noqa: E402
 from app.services import product  # noqa: E402
-from app.services.store import WON, FeedRow, Store  # noqa: E402
+from app.services.store import EVENT, WON, FeedRow, Store  # noqa: E402
 
 SPORT_TYPES = ("award", "injury", "match_result", "transfer")
 MIN_PROMPT = 18
@@ -233,6 +233,8 @@ async def unhide(store: Store, ev, now_ms: int) -> None:
         await tx.update_event(ev.id, **fields)
         if "marked" in fields:
             await _mark(tx, ev, None, now_ms)
+        # Left out of /analysis while held, so cursors may have passed it.
+        await tx.touch_analysis(EVENT, ev.id)
 
 
 async def check_event(store: Store, decider: Decider, event_id: int) -> Row:
