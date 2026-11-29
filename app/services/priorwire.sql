@@ -1,7 +1,8 @@
 -- PriorWire snapshot, read only, one JSON object. Events: every published event of the last 7 days
--- with at least one attributed source (at most 60,000). A report's link and quote are left out
--- until its claim settles (app/services/priorwire.py). What the window leaves out is counted in
--- gaps.filtered7.
+-- with at least one attributed source (at most 60,000), tier "verified", with its market analysis
+-- if any. Context: analysed feed items first seen in the window that are no claim's page (at most
+-- 20,000), tier "feed". A report's link and quote are left out until its claim settles
+-- (app/services/priorwire.py). What the window leaves out is counted in gaps.filtered7.
 with ev as (
   select e.* from events e
   where e.first_seen_at > now() - interval '7 days' and e.first_seen_at <= now()
@@ -41,6 +42,15 @@ srcs as (
   where s.id in (select distinct source_id from rep)
   group by s.id
 ),
+ctx as (
+  select fi.url, fi.title, f.outlet, fi.published_at, fi.first_seen_at, x.sentiment, x.sentiment_score,
+    case when x.market_relevant is not null then {market} end analysis
+  from feed_item fi join analysis x on x.subject_kind = 'feed_item' and x.subject_id = fi.id and x.status = 'done'
+  left join feed f on f.id = fi.feed_id
+  where fi.first_seen_at > now() - interval '7 days' and fi.first_seen_at <= now() and fi.event_id is null
+  order by fi.first_seen_at desc
+  limit 20000
+),
 tot as (select count(*) n from events),
 lead as (
   select f.event_id, extract(epoch from (c.p - f.p)) / 60 m
@@ -56,11 +66,14 @@ select json_build_object(
       'reports', ra.reports, 'detail', dt.detail, 'official_match', ev.official_match,
       'stages', (select json_agg(json_build_object('stage', st.stage, 'at', st.at) order by st.at)
                  from event_stage st where st.event_id = ev.id and st.at <= now()),
-      'enrichment', case when x.event_id is not null then json_build_object('summary', x.summary, 'sentiment', x.sentiment,
-        'sentiment_score', x.sentiment_score, 'country', x.country, 'region', x.region) end
+      'enrichment', case when x.subject_id is not null then json_build_object('summary', x.summary, 'sentiment', x.sentiment,
+        'sentiment_score', x.sentiment_score, 'country', x.country, 'region', x.region) end,
+      'analysis', case when x.market_relevant is not null then {market} end, 'tier', 'verified'
     ) order by ev.first_seen_at desc), '[]') from ev left join rep_agg ra on ra.event_id = ev.id left join det dt on dt.event_id = ev.id
-      left join (select xe.event_id, xe.sentiment_score, xe.country, xe.region, e2.summary, e2.sentiment
-                 from event_enrichment xe join events e2 on e2.id = xe.event_id where xe.status = 'done') x on x.event_id = ev.id),
+      left join analysis x on x.subject_kind = 'event' and x.subject_id = ev.id and x.status = 'done'),
+  'context', (select coalesce(json_agg(json_build_object('url', url, 'title', title, 'outlet', outlet,
+      'published_at', published_at, 'first_seen', first_seen_at, 'sentiment', sentiment, 'sentiment_score', sentiment_score,
+      'analysis', analysis, 'tier', 'feed') order by first_seen_at desc), '[]') from ctx),
   'sources', (select coalesce(json_agg(json_build_object('id', id, 'host', coalesce(host, domain), 'trust', trust, 'judged', judged, 'confirmed', confirmed)), '[]') from srcs),
   'gaps', json_build_object(
     'events_total', (select n from tot),
@@ -131,10 +144,14 @@ select json_build_object(
                   where e.first_seen_at > now() - interval '24 hours' group by 1)
               select json_build_object('n', count(*), 'median_h', percentile_cont(.5) within group (order by extract(epoch from e.first_seen_at - x.p) / 3600),
                 'over_7d', count(*) filter (where e.first_seen_at - x.p > interval '7 days')) from events e join x on x.event_id = e.id),
-    'enrich', (select json_build_object('summary', count(summary), 'sentiment', count(sentiment), 'embedding', count(embedding),
-        'done', (select count(*) from event_enrichment where status = 'done'),
-        'country', (select count(country) from event_enrichment where status = 'done'),
-        'region', (select count(region) from event_enrichment where status = 'done')) from events),
+    'enrich', (with a as (select count(*) filter (where subject_kind = 'event') done,
+                    count(country) filter (where subject_kind = 'event') country,
+                    count(region) filter (where subject_kind = 'event') region,
+                    count(market_relevant) filter (where subject_kind = 'event') market,
+                    count(*) filter (where subject_kind = 'feed_item') feed from analysis where status = 'done')
+      select json_build_object('summary', count(summary), 'sentiment', count(sentiment), 'embedding', count(embedding),
+        'done', min(a.done), 'country', min(a.country), 'region', min(a.region), 'market', min(a.market), 'feed', min(a.feed))
+      from events, a),
     'penalties', (select json_build_object('wrong', count(wrong), 'strikes', count(*) filter (where strike is true)) from claim),
     'sports7', (select json_build_object('n', count(*), 'sporty', count(*) filter (where lower(c.source_url) ~
           '(sport|espn|nfl|nba|mlb|nhl|soccer|football|cricket|tennis|golf|rugby|f1|formula|olympic|athletic|goal\.com|boxing|ufc|mma|racing|basketball|baseball|hockey|cycling|tsn\.ca)'))

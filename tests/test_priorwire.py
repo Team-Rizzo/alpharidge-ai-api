@@ -93,7 +93,8 @@ def test_the_snapshot_reads_only_published_events_and_carries_enrichment():
     sql = priorwire.query()
     assert ("e.confidence in ('confirmed', 'reported') and e.hold is null "
             "and e.publish_at <= now()") in sql
-    assert "'enrichment'" in sql and "xe.status = 'done'" in sql
+    assert "'enrichment'" in sql and ("x.subject_kind = 'event' and x.subject_id = ev.id "
+                                      "and x.status = 'done'") in sql
 
 
 def test_the_body_is_gzipped_json(api):

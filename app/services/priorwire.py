@@ -1,6 +1,6 @@
 """PriorWire's snapshot: the published events of the last 7 days with their reports, sources,
-details and enrichment, plus coverage stats (priorwire.sql). Read only; PriorWire shapes it into
-its own files."""
+details, enrichment and market analysis, the analysed feed items of the window as context, plus
+coverage stats (priorwire.sql). Read only; PriorWire shapes it into its own files."""
 
 from __future__ import annotations
 
@@ -21,6 +21,12 @@ SQL = (Path(__file__).with_name("priorwire.sql")).read_text()
 VIEWS = {"live": 0, "free": 30}
 TIMEOUT_MS = 90_000
 SHOWN = {"settle": "c.settle_at <= now()", "now": "true"}
+# The market fields a snapshot event or context item carries (of store.MARKET_FIELDS).
+MARKET = ("market_sentiment", "overall_sentiment_score", "sector_symbol", "sector_id",
+          "impact_level", "content_type", "factual_confidence", "event_type", "primary_geo",
+          "market_relevant", "is_sponsored", "credibility_flag", "staleness_flag",
+          "mentioned_assets", "assets")
+_MARKET_SQL = "json_build_object(" + ", ".join(f"'{f}', x.{f}" for f in MARKET) + ")"
 
 _cache: Dict[str, Tuple[float, bytes]] = {}
 _locks: Dict[str, asyncio.Lock] = {}
@@ -31,7 +37,7 @@ def query(shift_days: int = 0, sources: Optional[str] = None) -> str:
     shown = SHOWN.get(sources or config.PRIORWIRE_SOURCES)
     if shown is None:
         raise ValueError(f"PRIORWIRE_SOURCES must be one of {sorted(SHOWN)}")
-    sql = SQL.replace("{shown}", shown)
+    sql = SQL.replace("{shown}", shown).replace("{market}", _MARKET_SQL)
     if shift_days:
         sql = sql.replace("now()", f"(now() - interval '{int(shift_days)} days')")
     return sql
