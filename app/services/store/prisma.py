@@ -1582,7 +1582,8 @@ class PrismaStore:
                  "type": r["event_type"], "confidence": r["confidence"], "stage": r["stage"],
                  "first_seen": r["first_seen_at"], "country": r["country"],
                  "sentiment_score": r["sentiment_score"],
-                 "distance": round(float(r["distance"]), 4)} for r in rows]
+                 "distance": round(float(r["distance"]), 4)}
+                for r in rows if r["distance"] is not None]
 
 
 
