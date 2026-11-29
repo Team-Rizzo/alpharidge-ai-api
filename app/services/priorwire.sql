@@ -1,7 +1,8 @@
 -- PriorWire snapshot, read only, one JSON object. Events: every published event of the last 7 days
 -- with at least one attributed source (at most 60,000), tier "verified", with its market analysis
 -- if any. Context: market-relevant analysed feed items first seen in the window whose page is no
--- claim's on an event here (at most 5,000, newest first), tier "feed". A report's link and quote are left out until its claim settles
+-- claim's on an event here (at most 5,000, newest first), tier "feed". Assets come without their
+-- per-asset answers and evidence. A report's link and quote are left out until its claim settles
 -- (app/services/priorwire.py). What the window leaves out is counted in gaps.filtered7.
 with ev as (
   select e.* from events e
@@ -44,7 +45,7 @@ srcs as (
 ),
 ctx as (
   select fi.url, fi.title, f.outlet, fi.published_at, fi.first_seen_at, x.sentiment, x.sentiment_score,
-    {market_context} analysis
+    case when x.market_relevant is not null then {market} end analysis
   from feed_item fi join analysis x on x.subject_kind = 'feed_item' and x.subject_id = fi.id and x.status = 'done'
   left join feed f on f.id = fi.feed_id
   where fi.first_seen_at > now() - interval '7 days' and fi.first_seen_at <= now() and fi.event_id is null

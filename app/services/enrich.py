@@ -5,9 +5,10 @@ candidate asset.
 
 Off unless EL_ENRICH_OPENROUTER_KEY is set (app.config.ENRICH has the rest). Every request pins
 its model, refuses fallbacks and carries a max price; each call's reported cost counts toward
-its scope's daily cap (events, feed items) past which that scope pauses. A feed item whose page
-is already a claim's, or that is not in English, is skipped without a call. Analysis never
-touches claims, pay or the product feed.
+its scope's daily cap (events, feed items) past which that scope pauses. A feed item is queued
+once first seen EL_FEED_SETTLE_S ago; one whose page is already a claim's, or that is not in
+English, is skipped without a call, and items of the last week are linked to claims that come
+later on their page. Analysis never touches claims, pay or the product feed.
 """
 
 from __future__ import annotations
@@ -40,7 +41,6 @@ EMBED_DIM = 384
 LEASE_MS = 180_000
 DISCOVER_S = 60
 DISCOVER_LIMIT = 500
-FEED_SETTLE_S = 900
 RELINK_S = 600
 SUMMARY_MAX = 800
 RETRY_MAX_S = 6 * 3600
@@ -295,10 +295,11 @@ async def discover(store: Store, now_ms: int, since_ms: Optional[int] = None,
 async def discover_feed(store: Store, now_ms: int, limit: int = DISCOVER_LIMIT) -> int:
     """Queue the feed items first seen in the lookback, at least FEED_SETTLE_S ago so their
     text has landed, that have no row yet, while feed analysis is on."""
+    settle_s = config.ENRICH["FEED_SETTLE_S"]
     if not feed_on():
         return 0
     since_ms = now_ms - int(config.ENRICH["LOOKBACK_H"] * 3_600_000)
-    ids = await store.feed_item_candidates(since_ms, now_ms - FEED_SETTLE_S * 1000, limit)
+    ids = await store.feed_item_candidates(since_ms, now_ms - int(settle_s * 1000), limit)
     return await store.add_analyses(FEED_ITEM, ids, now_ms)
 
 
@@ -428,10 +429,10 @@ async def _ask(router: Router, s: Subject) -> Tuple[dict, dict, str, float]:
     got, cost = await router.chat(market_body(data, s, qs), c["MAX_PROMPT"], c["MAX_COMPLETION"])
     _logged(s, c["MODEL"], cost)
     raw = got.get(data.prompt["questions_key"])
-    gaps = market.missing(raw, qs)
-    if gaps > market.MISSING_MAX:
-        logger.warning(f"[ENRICH] {s.kind} {s.id}: {gaps} of {len(qs)} answers missing; "
-                       f"basic fields only")
+    article, asset = market.missing(data, raw, qs)
+    if article or asset > market.ASSET_MISSING_MAX:
+        logger.warning(f"[ENRICH] {s.kind} {s.id}: {article} article and {asset} asset "
+                       f"answers missing; basic fields only")
         return parse(got), {}, "basic", cost
     ans = market.normalise(raw, qs)
     fields = market.build(data, cands, ans, trust=s.trust, published_ms=s.published_ms,

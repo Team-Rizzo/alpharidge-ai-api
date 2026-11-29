@@ -6,6 +6,7 @@ import json
 import os
 import re
 import uuid
+from dataclasses import replace
 from datetime import date
 
 import httpx
@@ -144,7 +145,7 @@ async def _item(store, title="Zorquix Systems buys a rival", text=EN,
                                                   url="https://wire.example/rss", trust=0.9))
     (it,) = await store.add_feed_items([FeedItem(
         kind="rss", url=url, url_norm=url_norm(url), feed_id=feed.id, title=title, text=text,
-        published_ms=T0 - 7_200_000, first_seen_ms=T0 - 1_800_000)])
+        published_ms=T0 - 7_200_000, first_seen_ms=T0 - 3_600_000)])
     return it
 
 
@@ -482,7 +483,8 @@ def test_the_snapshot_marks_tiers_and_carries_market_analysis_and_context():
     assert "'tier', 'verified'" in sql and "'tier', 'feed'" in sql
     assert "'context', (select coalesce(json_agg(" in sql
     assert "'analysis', case when x.market_relevant is not null then json_build_object(" in sql
-    assert "'assets', x.assets" in sql and "'decisions', x." not in sql
+    assert "'assets', x.assets" not in sql and "'decisions', x." not in sql
+    assert sql.count("json_agg(a - 'decisions' - 'evidence')") == 2
     assert ("fi.first_seen_at > now() - interval '7 days' and fi.first_seen_at <= now() "
             "and fi.event_id is null") in sql
     free = priorwire.query(30)
@@ -562,19 +564,23 @@ async def test_an_unpublished_or_held_event_is_not_listed(on):
     assert await store.analysis_page(EVENT, None, 10, now) == []
 
 
-@pytest.mark.parametrize("drop,market_path", [
-    (("*",), False), (("junk", "promotional", "a0_about"), False), (("junk", "promotional"), True)])
-async def test_missing_answers_keep_the_basic_fields(on, drop, market_path):
+@pytest.mark.parametrize("drop,empty,market_path", [
+    (("*",), {}, False), (("junk",), {}, False), ((), {"sector": {"ALPHA": 0, "BETA": 0}}, False),
+    ((), {"impact": {}}, False), (("a0_about", "a0_direction", "a0_magnitude"), {}, False),
+    (("a0_about", "a0_magnitude"), {}, True)])
+async def test_missing_answers_keep_the_basic_fields(on, drop, empty, market_path):
     store = MemoryStore()
     ev = await _event(store)
     on.drop = drop
+    on.answers = empty
     await _run(store, on)
     row = await store.get_analysis(EVENT, ev.id)
     assert row.status == "done" and row.summary == "Zorquix agreed a deal."
     assert (row.analysis_version, bool(row.market)) == (
         ("market:test-1:p1", True) if market_path else ("basic", False))
     if market_path:
-        assert row.market["decisions"]["junk"] == 0.5
+        assert row.market["decisions"]["a0_about"] == {"primary": 0.25, "material": 0.25,
+                                                       "passing": 0.25, "not_this": 0.25}
 
 
 @pytest.mark.parametrize("bad", [{"question": "[{name}] {nope}"}, {"state": "{title"},
@@ -619,13 +625,13 @@ def test_snapshot_context_is_capped_relevant_and_not_a_claimed_page():
             "regexp_replace(fi.url_norm, '(\\?|$)', '/\\1')]) and c.event_id in "
             "(select id from ev)") in ctx
     assert "json_agg(a - 'decisions' - 'evidence')" in ctx
-    assert "a - 'decisions'" not in sql.replace(ctx, "")
 
 
 async def test_a_feed_item_waits_for_its_text_to_land(on):
     store = MemoryStore()
     it = await _item(store)
-    fresh = T0 - 1_800_000 + enrich.FEED_SETTLE_S * 1000 - 1
+    assert config.ENRICH["FEED_SETTLE_S"] == 2100
+    fresh = T0 - 3_600_000 + 2_100_000 - 1
     assert await enrich.discover_feed(store, fresh) == 0
     assert await enrich.discover_feed(store, fresh + 1) == 1
     assert (await store.get_analysis(FEED_ITEM, it.id)).status == "pending"
@@ -640,3 +646,26 @@ def test_language_takes_the_feed_then_the_text(feed_lang, text, summary, want):
     item = FeedItem(kind="rss", url="u", url_norm="u", title="Zorquix Systems buys a rival",
                     text=text, summary=summary, feed_lang=feed_lang)
     assert enrich.language(item) == want
+
+
+async def test_relink_pages_by_first_seen_and_skips_old_items(on, monkeypatch):
+    from app.services import feeds
+    monkeypatch.setattr(feeds, "RELINK_BATCH", 2)
+    store = MemoryStore()
+    old = await _item(store, url="https://wire.example/old")
+    store.feed_items[old.id] = replace(store.feed_items[old.id],
+                                       first_seen_ms=T0 - 9 * 86_400_000)
+    new = [await _item(store, url=f"https://wire.example/n{i}") for i in range(5)]
+    seen = []
+    orig = store.unlinked_feed_items
+
+    async def spy(since_ms, after, limit):
+        got = await orig(since_ms, after, limit)
+        seen.extend(it.id for it in got)
+        return got
+    monkeypatch.setattr(store, "unlinked_feed_items", spy)
+    ev = await _event(store)
+    await store.update_claim(ev.first_claim_id, "verified", source_url="https://wire.example/n4")
+    assert await feeds.relink(store, T0) == 1
+    assert old.id not in seen and sorted(seen) == sorted(it.id for it in new)
+    assert (await store.get_feed_item(new[4].id)).event_id == ev.id

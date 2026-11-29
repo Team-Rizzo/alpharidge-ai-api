@@ -11,8 +11,10 @@ in a read-only transaction when the worker starts and every EL_MARKET_PROFILE_RE
 never again); without them, or when the read fails, the lists alone are used.
 
 A yes/no ("noul") question is answered with one probability, a choice question with a
-distribution over its options. The answers are normalised (clamped, renormalised) and stored as
-they are; the thresholds below turn them into fields.
+distribution over its options. With any article answer missing (or a choice with no option
+above 0), or more than ASSET_MISSING_MAX asset answers missing, no market fields are built.
+Otherwise the answers are normalised (clamped, renormalised) and stored as they are; the
+thresholds below turn them into fields.
 """
 
 from __future__ import annotations
@@ -24,7 +26,7 @@ import re
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Dict, List, Optional, Sequence
+from typing import Dict, List, Optional, Sequence, Tuple
 
 from app import config
 from app.services.tickers import Asset, Candidate, Finder
@@ -45,8 +47,9 @@ NOT_THIS_DROP_AT = 0.5
 DIRECTION_BAND = 0.2
 # An asset's share of the text: P(primary) + P(material) + PASSING_WEIGHT * P(passing).
 PASSING_WEIGHT = 0.25
-# More missing answers than this and the market fields are not built.
-MISSING_MAX = 2
+# The market fields are not built when any article answer is missing, or more than this many
+# asset answers are.
+ASSET_MISSING_MAX = 2
 # Found more than this long after it was published: recycled_content.
 STALE_S = 3 * 86400
 
@@ -314,13 +317,23 @@ def response_format(data: MarketData, qs: Dict[str, Question]) -> dict:
             "required": list(props)}}}
 
 
-def missing(raw, qs: Dict[str, Question]) -> int:
-    """How many questions have no answer of their type."""
+def _num(v) -> bool:
+    return isinstance(v, (int, float)) and not isinstance(v, bool)
+
+
+def _answered(q: Question, v) -> bool:
+    if q.type != "choice":
+        return _num(v)
+    return isinstance(v, dict) and any(_num(v.get(k)) and v[k] > 0 for k in q.options)
+
+
+def missing(data: MarketData, raw, qs: Dict[str, Question]) -> Tuple[int, int]:
+    """How many article and how many asset questions have no answer of their type; a choice
+    with no option above 0 has none."""
     raw = raw if isinstance(raw, dict) else {}
-    return sum(1 for name, q in qs.items()
-               if not (isinstance(raw.get(name), dict) if q.type == "choice" else
-                       isinstance(raw.get(name), (int, float))
-                       and not isinstance(raw.get(name), bool)))
+    gaps = [name for name, q in qs.items() if not _answered(q, raw.get(name))]
+    article = sum(1 for name in gaps if name in data.article)
+    return article, len(gaps) - article
 
 
 def normalise(raw, qs: Dict[str, Question]) -> dict:
