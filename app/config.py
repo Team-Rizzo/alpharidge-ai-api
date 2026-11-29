@@ -303,6 +303,8 @@ ENRICH = {
     # day's spend is under BACKFILL_DAILY_USD.
     "DAILY_USD": _el("ENRICH_DAILY_USD", 0.30),
     "BACKFILL_DAILY_USD": _el("ENRICH_BACKFILL_DAILY_USD", 0.15),
+    # The same for feed items, kept apart (EL_FEED_DAILY_USD); 0 leaves feed items unanalysed.
+    "FEED_DAILY_USD": _el("FEED_DAILY_USD", 0),
     # Scoops are enriched when their coldkey's pay multiplier is at least SCOOP_QUALITY_MIN and
     # it has SCOOP_MIN_JUDGED decided claims in the quality lookback (a new coldkey has none).
     "SCOOP_QUALITY_MIN": _el("ENRICH_SCOOP_QUALITY_MIN", 0.8),

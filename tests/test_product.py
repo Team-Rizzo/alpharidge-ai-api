@@ -81,18 +81,18 @@ async def test_publish_hold_and_api_key(api):
 
 
 async def test_detail_serves_enrichment(api):
-    from app.services.store import EnrichRow
+    from app.services.store import EVENT, AnalysisRow
 
     lane = _lane()
     await lane.sources()
     eid = await _event(lane)
     client = api(lane)
     assert client.get(f"/events/{eid}", headers=KEY).json()["enrichment"] is None
-    await lane.store.add_enrichments([eid], SEEN)
-    (row,) = await lane.store.take_enrichments(1, 60_000, SEEN, False)
-    await lane.store.finish_enrichment(EnrichRow(
-        event_id=eid, status="done", attempts=row.attempts, summary="Acme bought Beta.",
-        sentiment=None, country="US", region="Delaware"))
+    await lane.store.add_analyses(EVENT, [eid], SEEN)
+    (row,) = await lane.store.take_analyses(EVENT, 1, 60_000, SEEN, False)
+    await lane.store.finish_analysis(AnalysisRow(
+        subject_kind=EVENT, subject_id=eid, status="done", attempts=row.attempts,
+        summary="Acme bought Beta.", sentiment=None, country="US", region="Delaware"))
     assert client.get(f"/events/{eid}", headers=KEY).json()["enrichment"] == {
         "summary": "Acme bought Beta.", "sentiment": None, "country": "US",
         "region": "Delaware"}

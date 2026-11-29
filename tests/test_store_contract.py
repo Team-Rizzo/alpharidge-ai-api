@@ -519,10 +519,10 @@ async def test_a_line_left_with_rejected_claims_only_is_deleted(store):
     assert await store.get_event(live.id) is not None
 
 
-async def test_enrichment_rows_claim_finish_and_spend(store):
+async def test_analysis_rows_claim_finish_and_spend(store):
     from datetime import date
 
-    from app.services.store.rows import EnrichRow
+    from app.services.store.rows import EVENT, AnalysisRow
 
     base = T0 + uuid.uuid4().int % 10**9 * 1000
 
@@ -545,42 +545,119 @@ async def test_enrichment_rows_claim_finish_and_spend(store):
     found = await store.enrich_candidates(("confirmed", "reported"), base, base + 10, 50)
     assert [(e.id, o) for e, o in found] == [(rep, None), (scoop, owner)]
 
-    assert await store.add_enrichments([rep], base) == 1
-    assert await store.add_enrichments([rep, scoop], base, status="skipped") == 1
+    assert await store.add_analyses(EVENT, [rep], base) == 1
+    assert await store.add_analyses(EVENT, [rep, scoop], base, status="skipped") == 1
     assert [e.id for e, _ in await store.enrich_candidates(
         ("confirmed", "reported"), base, base + 10, 50)] == []
     await store.update_event(scoop, confidence="confirmed")
-    assert await store.reopen_enrichments(("confirmed", "reported"), base + 5) == 1
+    assert await store.reopen_analyses(("confirmed", "reported"), base + 5) == 1
 
-    taken = [r for r in await store.take_enrichments(50, 1000, base + 5, False)
-             if r.event_id in (rep, scoop)]
-    assert sorted((r.event_id, r.status, r.attempts) for r in taken) == [
+    taken = [r for r in await store.take_analyses(EVENT, 50, 1000, base + 5, False)
+             if r.subject_id in (rep, scoop)]
+    assert sorted((r.subject_id, r.status, r.attempts) for r in taken) == [
         (rep, "running", 1), (scoop, "running", 1)]
-    assert [r for r in await store.take_enrichments(50, 1000, base + 7, False)
-            if r.event_id in (rep, scoop)] == []
+    assert [r for r in await store.take_analyses(EVENT, 50, 1000, base + 7, False)
+            if r.subject_id in (rep, scoop)] == []
+    assert [r for r in await store.take_analyses("feed_item", 50, 1000, base + 5000, False)
+            if r.subject_id in (rep, scoop)] == []
 
-    assert await store.defer_enrichment(scoop, 1, base + 100, "HTTP 404", count=False)
-    got = await store.get_enrichment(scoop)
+    assert await store.defer_analysis(EVENT, scoop, 1, base + 100, "HTTP 404", count=False)
+    got = await store.get_analysis(EVENT, scoop)
     assert (got.status, got.attempts, got.run_ms, got.error) == ("pending", 0, base + 100,
                                                                 "HTTP 404")
 
-    done = EnrichRow(event_id=rep, status="done", attempts=1, run_ms=base, confidence="reported",
-                     summary="Acme bought Beta.", sentiment="positive", sentiment_score=0.4,
-                     country="US", region="Ohio", cost_usd=0.00024, done_ms=base + 8)
-    assert not await store.finish_enrichment(EnrichRow(**{**done.__dict__, "attempts": 2}))
-    assert await store.finish_enrichment(done, [0.5] * 384)
-    assert not await store.finish_enrichment(done)
-    got = await store.get_enrichment(rep)
+    market = {"market_sentiment": "bullish", "overall_sentiment_score": 0.41,
+              "sector_symbol": "EQUITIES", "sector_id": 4, "impact_level": "high",
+              "content_type": "breaking_news", "factual_confidence": "confirmed",
+              "event_type": "earnings", "primary_geo": "us", "market_relevant": 0.93,
+              "is_sponsored": False, "credibility_flag": "verified_source",
+              "staleness_flag": "fresh", "detected_language": "en",
+              "mentioned_assets": ["ACME"], "assets": [{"ticker": "ACME", "direction": "bullish"}],
+              "candidates": [{"symbol": "ACME", "via": "ticker", "hits": 2, "in_title": True}],
+              "decisions": {"q1": 0.9, "a0_q2": {"x": 0.25, "y": 0.75}}}
+    done = AnalysisRow(subject_kind=EVENT, subject_id=rep, status="done", attempts=1,
+                       run_ms=base, confidence="reported", summary="Acme bought Beta.",
+                       sentiment="positive", sentiment_score=0.4, country="US", region="Ohio",
+                       cost_usd=0.00024, done_ms=base + 8, market=market,
+                       analysis_version="market:v1", model="m/one", transport="chat")
+    assert not await store.finish_analysis(AnalysisRow(**{**done.__dict__, "attempts": 2}))
+    assert await store.finish_analysis(done, [0.5] * 384)
+    assert not await store.finish_analysis(done)
+    got = await store.get_analysis(EVENT, rep)
     assert (got.status, got.summary, got.sentiment, got.sentiment_score, got.country,
-            got.region, got.cost_usd, got.done_ms) == (
-        "done", "Acme bought Beta.", "positive", 0.4, "US", "Ohio", 0.00024, base + 8)
+            got.region, got.cost_usd, got.done_ms, got.analysis_version, got.model) == (
+        "done", "Acme bought Beta.", "positive", 0.4, "US", "Ohio", 0.00024, base + 8,
+        "market:v1", "m/one")
+    assert got.market == market
     if hasattr(store, "db"):
         (r,) = await store.db.query_raw(
-            "SELECT vector_dims(embedding) AS n FROM events WHERE id = $1", rep)
-        assert r["n"] == 384
+            "SELECT vector_dims(embedding) AS n, summary FROM events WHERE id = $1", rep)
+        assert (r["n"], r["summary"]) == (384, "Acme bought Beta.")
+
+    page = [d for d in await store.analysis_page(EVENT, (base + 7, EVENT, 0), 500, base + 9)
+            if d["subject_id"] == rep]
+    assert len(page) == 1
+    d = page[0]
+    assert (d["title"], d["url"], d["published_ms"], d["done_ms"], d["market_relevant"],
+            d["decisions"], d["mentioned_assets"], len(d["embedding"])) == (
+        "Acme buys Beta", None, base + 1, base + 8, 0.93, market["decisions"], ["ACME"], 384)
+    assert d["event"]["id"] == rep and d["event"]["event_date"] == "2026-10-01"
+    shown = [x for x in await store.analysis_page(EVENT, (base + 7, EVENT, 0), 500, base + 9,
+                                                  settled_only=False)
+             if x["subject_id"] == rep]
+    assert shown[0]["url"] == "https://a.example/x"
+    assert [x for x in await store.analysis_page(EVENT, (base + 8, EVENT, rep), 500, base + 9)
+            if x["subject_id"] == rep] == []
 
     day = date(2030, 1, 1 + uuid.uuid4().int % 28)
-    before = await store.enrich_spend(day)
-    await store.add_enrich_spend(day, 0.25)
-    await store.add_enrich_spend(day, 0.5)
-    assert await store.enrich_spend(day) == pytest.approx(before + 0.75)
+    before = await store.analysis_spend(day, "event")
+    feed_before = await store.analysis_spend(day, "feed")
+    await store.add_analysis_spend(day, "event", 0.25)
+    await store.add_analysis_spend(day, "event", 0.5)
+    await store.add_analysis_spend(day, "feed", 0.1)
+    assert await store.analysis_spend(day, "event") == pytest.approx(before + 0.75)
+    assert await store.analysis_spend(day, "feed") == pytest.approx(feed_before + 0.1)
+
+
+async def test_feed_items_one_per_page_and_their_analysis(store):
+    from app.services.feeds import url_norm
+    from app.services.store.rows import FEED_ITEM, AnalysisRow, FeedItem, SourceFeed
+
+    tag = uuid.uuid4().hex[:10]
+    base = T0 + uuid.uuid4().int % 10**9 * 1000
+    feed = await store.add_source_feed(SourceFeed(kind="rss", outlet="Example News",
+                                                  url=f"https://news.example/{tag}.xml",
+                                                  trust=0.8))
+    assert feed.id and (await store.add_source_feed(SourceFeed(
+        kind="rss", outlet="Other", url=f"https://news.example/{tag}.xml"))).id == feed.id
+    url = f"https://News.Example/{tag}/a/?utm_source=x&id=1#top"
+    item = FeedItem(kind="rss", url=url, url_norm=url_norm(url), feed_id=feed.id,
+                    title="Acme beats", text="Acme Inc. beat estimates.", published_ms=base,
+                    first_seen_ms=base + 1000, extras={"guid": tag})
+    (added,) = await store.add_feed_items([item])
+    assert added.id and added.url_norm == f"https://news.example/{tag}/a?id=1"
+    assert await store.add_feed_items([item]) == []
+    got = await store.get_feed_item(added.id)
+    assert (got.title, got.published_ms, got.first_seen_ms, got.outlet, got.trust,
+            got.extras) == ("Acme beats", base, base + 1000, "Example News", 0.8, {"guid": tag})
+    assert added.id in await store.feed_item_candidates(base, base + 2000, 500)
+
+    page_claim = await store.create_claim(replace(claim("contract-" + tag), source_url=url))
+    assert [c.id for c in await store.claims_at_urls([url, "https://none.example/"])] == [
+        page_claim.id]
+    await store.link_feed_item(added.id, page_claim.id, None)
+    assert (await store.get_feed_item(added.id)).claim_id == page_claim.id
+
+    assert await store.add_analyses(FEED_ITEM, [added.id], base) == 1
+    assert added.id not in await store.feed_item_candidates(base, base + 2000, 500)
+    (row,) = [r for r in await store.take_analyses(FEED_ITEM, 500, 1000, base + 5, False)
+              if r.subject_id == added.id]
+    done = AnalysisRow(**{**row.__dict__, "status": "done", "summary": "Acme beat.",
+                          "done_ms": base + 9, "market": {"detected_language": "en"},
+                          "analysis_version": "basic"})
+    assert await store.finish_analysis(done, [0.25] * 384)
+    (d,) = [x for x in await store.analysis_page(FEED_ITEM, (base + 8, FEED_ITEM, 0), 500,
+                                                 base + 10) if x["subject_id"] == added.id]
+    assert (d["url"], d["title"], d["outlet"], d["lang"], d["market_relevant"],
+            d["mentioned_assets"], d["event"], d["published_ms"]) == (
+        url, "Acme beats", "Example News", "en", None, [], None, base)

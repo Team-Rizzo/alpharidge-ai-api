@@ -291,10 +291,13 @@ async def _audit(store: Store, now_ms: int) -> List[dict]:
 async def _enrich_spend(store: Store, now_ms: int) -> List[dict]:
     if not enrich.enabled():
         return []
-    day = enrich.utc_day(now_ms)
-    spent, cap = await store.enrich_spend(day), config.ENRICH["DAILY_USD"]
-    return [{"kind": "enrich_spend", "day": day.isoformat(), "usd": round(spent, 6),
-             "cap": cap}] if spent >= cap else []
+    day, out = enrich.utc_day(now_ms), []
+    for scope, kind in (("event", "enrich_spend"), ("feed", "feed_spend")):
+        spent, cap = await store.analysis_spend(day, scope), enrich.cap_of(scope)
+        if spent >= cap and (scope == "event" or enrich.feed_on()):
+            out.append({"kind": kind, "day": day.isoformat(), "usd": round(spent, 6),
+                        "cap": cap})
+    return out
 
 
 async def alarms(store: Store, now_ms: int, head: Optional[int]) -> dict:

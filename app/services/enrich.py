@@ -1,9 +1,13 @@
-"""Event enrichment: a summary, sentiment and place for each published event, read from its
-page by one model call, plus a search embedding.
+"""Analysis of published events and feed items: a summary, sentiment and place read from the
+page by one model call, plus a search embedding; with the private market data loaded
+(app/services/market.py), the market questions in the same call where the text names a
+candidate asset.
 
 Off unless EL_ENRICH_OPENROUTER_KEY is set (app.config.ENRICH has the rest). Every request pins
-its model, refuses fallbacks and carries a max price; each call's reported cost counts toward a
-daily cap past which the worker pauses. Enrichment never touches claims, pay or the feed.
+its model, refuses fallbacks and carries a max price; each call's reported cost counts toward
+its scope's daily cap (events, feed items) past which that scope pauses. A feed item whose page
+is already a claim's, or that is not in English, is skipped without a call. Analysis never
+touches claims, pay or the product feed.
 """
 
 from __future__ import annotations
@@ -13,21 +17,25 @@ import json
 import logging
 import re
 import time
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from datetime import date, datetime, timezone
 from typing import Optional, Tuple
 
 import httpx
 
 from app import config
-from app.services import quality
-from app.services.store import WON, EnrichRow, EventRecord, Store
+from app.services import feeds, market, quality
+from app.services.store import (
+    EVENT, FEED_ITEM, WON, AnalysisRow, EventRecord, FeedItem, Store,
+)
 
 logger = logging.getLogger(__name__)
 
 CONFIRMED, REPORTED, UNVERIFIED = "confirmed", "reported", "unverified"
 SENTIMENTS = ("positive", "negative", "neutral", "mixed")
 DONE, FAILED, SKIPPED = "done", "failed", "skipped"
+# Spend scope of each subject kind.
+SCOPE = {EVENT: "event", FEED_ITEM: "feed"}
 EMBED_DIM = 384
 LEASE_MS = 180_000
 DISCOVER_S = 60
@@ -56,11 +64,12 @@ SYSTEM = (
 
 class CallFailed(Exception):
     """A call that returned nothing usable; `refused` when the router turned it away (max
-    price, no endpoint, no credit)."""
+    price, no endpoint, no credit); `cost` what an answered call cost all the same."""
 
-    def __init__(self, what: str, refused: bool = False):
+    def __init__(self, what: str, refused: bool = False, cost: float = 0.0):
         super().__init__(what)
         self.refused = refused
+        self.cost = cost
 
 
 def enabled() -> bool:
@@ -124,13 +133,15 @@ class Router:
                    ) -> Tuple[dict, float]:
         got = await self._post("/v1/chat/completions", body)
         cost = _cost(got.get("usage") or {}, prompt_max, completion_max)
+        if ((got.get("choices") or [{}])[0] or {}).get("finish_reason") == "length":
+            raise CallFailed(f"{body['model']}: answer cut off", cost=cost)
         try:
             text = got["choices"][0]["message"]["content"].strip().strip("`")
             out = json.loads(text[text.find("{"):text.rfind("}") + 1])
         except (KeyError, IndexError, TypeError, AttributeError, ValueError):
-            raise CallFailed(f"{body['model']}: no JSON answer") from None
+            raise CallFailed(f"{body['model']}: no JSON answer", cost=cost) from None
         if not isinstance(out, dict):
-            raise CallFailed(f"{body['model']}: no JSON answer")
+            raise CallFailed(f"{body['model']}: no JSON answer", cost=cost)
         return out, cost
 
     async def embed(self, body: dict, prompt_max: float) -> Tuple[list, float]:
@@ -144,29 +155,70 @@ class Router:
         return vec, _cost(got.get("usage") or {}, prompt_max)
 
 
+# What is analysed
+
+@dataclass
+class Subject:
+    """An event or feed item as the requests see it."""
+    kind: str
+    id: int
+    title: str
+    url: str
+    text: str
+    published_ms: Optional[int] = None
+    first_seen_ms: Optional[int] = None
+    category: Optional[str] = None
+    trust: Optional[float] = None
+    event: Optional[EventRecord] = None
+    outlet: Optional[str] = None
+
+
 # Requests
 
-def page_state(ev: EventRecord, url: str, text: str) -> list:
-    return [f"Event: {ev.headline}", f"Type: {ev.event_type}",
-            f"Date: {ev.event_date.isoformat()}", f"URL: {url}", "Page text:",
-            text[:config.ENRICH["PAGE_CHARS"]]]
+def page_state(s: Subject) -> list:
+    if s.event is not None:
+        ev = s.event
+        head = [f"Event: {ev.headline}", f"Type: {ev.event_type}",
+                f"Date: {ev.event_date.isoformat()}"]
+    else:
+        when = (datetime.fromtimestamp(s.published_ms / 1000, tz=timezone.utc).date().isoformat()
+                if s.published_ms else "unknown")
+        head = [f"Title: {s.title}", f"Outlet: {s.outlet or 'unknown'}", f"Date: {when}"]
+    return head + [f"URL: {s.url}", "Page text:", s.text[:config.ENRICH["PAGE_CHARS"]]]
 
 
-def chat_body(ev: EventRecord, url: str, text: str) -> dict:
+def _price() -> dict:
     s = config.ENRICH
-    return {"model": s["MODEL"], "temperature": 0, "max_tokens": 400,
+    return _provider(prompt=s["MAX_PROMPT"], completion=s["MAX_COMPLETION"])
+
+
+def chat_body(s: Subject) -> dict:
+    return {"model": config.ENRICH["MODEL"], "temperature": 0, "max_tokens": 400,
             "messages": [{"role": "system", "content": SYSTEM},
-                         {"role": "user", "content": "\n".join(page_state(ev, url, text))}],
+                         {"role": "user", "content": "\n".join(page_state(s))}],
             "reasoning": {"effort": "minimal"}, "response_format": {"type": "json_object"},
-            "usage": {"include": True},
-            "provider": _provider(prompt=s["MAX_PROMPT"], completion=s["MAX_COMPLETION"])}
+            "usage": {"include": True}, "provider": _price()}
 
 
-def embed_body(ev: EventRecord, summary: Optional[str]) -> dict:
+def market_body(data: market.MarketData, s: Subject, qs: dict) -> dict:
+    text = market.state(data, s.title, s.published_ms, s.text)
+    return {"model": config.ENRICH["MODEL"], "max_tokens": config.MARKET["MAX_TOKENS"],
+            "messages": [{"role": "system", "content": data.prompt["system"]},
+                         {"role": "user", "content": market.message(data, text, qs)}],
+            "reasoning": {"effort": "low", "exclude": True},
+            "response_format": market.response_format(data, qs),
+            "usage": {"include": True}, "provider": _price()}
+
+
+def embed_body(title: str, summary: Optional[str]) -> dict:
     s = config.ENRICH
-    text = ev.headline + (f". {summary}" if summary else "")
+    text = title + (f". {summary}" if summary else "")
     return {"model": s["EMBED_MODEL"], "input": text,
             "provider": _provider(prompt=s["EMBED_MAX_PROMPT"])}
+
+
+def market_on(s: Subject) -> bool:
+    return s.kind == FEED_ITEM or s.category in config.MARKET["CATEGORIES"]
 
 
 # The answers
@@ -192,7 +244,7 @@ def parse(out: dict) -> dict:
             "country": country, "region": region or None}
 
 
-# Which events
+# Which events and feed items
 
 async def qualifies(store: Store, ev: EventRecord, owner: Optional[str]) -> bool:
     """Confirmed and reported events; a scoop (unverified with no first claim) when its
@@ -215,6 +267,10 @@ async def scoop_owner(store: Store, ev: EventRecord) -> Optional[str]:
     return (first.coldkey or first.hotkey) if first else None
 
 
+def feed_on() -> bool:
+    return config.ENRICH["FEED_DAILY_USD"] > 0
+
+
 async def discover(store: Store, now_ms: int, since_ms: Optional[int] = None,
                    limit: int = DISCOVER_LIMIT, backfill: bool = False,
                    dry_run: bool = False) -> Tuple[int, int]:
@@ -229,36 +285,66 @@ async def discover(store: Store, now_ms: int, since_ms: Optional[int] = None,
     if dry_run:
         return len(yes), len(no)
     if not backfill:
-        await store.reopen_enrichments((CONFIRMED, REPORTED), now_ms)
-    return (await store.add_enrichments(yes, now_ms, backfill=backfill),
-            await store.add_enrichments(no, now_ms, backfill=backfill, status=SKIPPED))
+        await store.reopen_analyses((CONFIRMED, REPORTED), now_ms)
+    return (await store.add_analyses(EVENT, yes, now_ms, backfill=backfill),
+            await store.add_analyses(EVENT, no, now_ms, backfill=backfill, status=SKIPPED))
+
+
+async def discover_feed(store: Store, now_ms: int, limit: int = DISCOVER_LIMIT) -> int:
+    """Queue the feed items first seen in the lookback that have no row yet, while feed
+    analysis is on."""
+    if not feed_on():
+        return 0
+    since_ms = now_ms - int(config.ENRICH["LOOKBACK_H"] * 3_600_000)
+    ids = await store.feed_item_candidates(since_ms, now_ms, limit)
+    return await store.add_analyses(FEED_ITEM, ids, now_ms)
 
 
 # The work
 
-async def _page(ev: EventRecord, store: Store) -> Tuple[str, str]:
-    """The URL and text of the page the event rests on: its first claim's, else its scoop's."""
-    from app.services import verifier
-
+async def _source_claim(ev: EventRecord, store: Store):
     row = await store.get_claim(ev.first_claim_id) if ev.first_claim_id is not None else None
     if row is None:
         scoops = [c for c in await store.claims_for_event(ev.id, WON) if c.route == "scoop"]
         row = min(scoops, key=lambda c: c.id, default=None)
+    return row
+
+
+async def _page(ev: EventRecord, store: Store) -> Tuple[str, str, Optional[int], Optional[float]]:
+    """The URL, text and publish time of the page the event rests on (its first claim's, else
+    its scoop's), and the claim's source trust."""
+    from app.services import verifier
+
+    row = await _source_claim(ev, store)
     if row is None:
         raise CallFailed("no source claim")
     v = verifier.get_verifier()
     page = v.cache.get(row.source_url, row.received_ms) or await v.fetcher.fetch(row.source_url)
     if not page.ok or not page.text.strip():
         raise CallFailed(f"page: {page.reason or 'no text'}")
-    return page.final_url or row.source_url, page.text
+    published = int(page.published_at.timestamp() * 1000) if page.published_at else None
+    return page.final_url or row.source_url, page.text, published, row.trust
+
+
+async def _event_subject(store: Store, ev: EventRecord) -> Subject:
+    url, text, published, trust = await _page(ev, store)
+    return Subject(EVENT, ev.id, ev.headline, url, text, published_ms=published,
+                   first_seen_ms=ev.first_seen_ms, category=ev.category, trust=trust, event=ev)
+
+
+def _item_subject(item: FeedItem) -> Subject:
+    text = item.text or item.summary or ""
+    return Subject(FEED_ITEM, item.id, item.title or "", item.url, text,
+                   published_ms=item.published_ms, first_seen_ms=item.first_seen_ms,
+                   trust=item.trust, outlet=item.outlet)
 
 
 class Spend:
-    """The day's spend, read from the store and added to after each call."""
+    """Each scope's spend for the day, read from the store and added to after each call."""
 
     def __init__(self, store: Store):
         self.store = store
-        self._alarmed: Optional[date] = None
+        self._alarmed: dict = {}
         self._refused_since: Optional[int] = None
         self._refusal_alarmed = False
 
@@ -274,27 +360,32 @@ class Spend:
     def answered(self) -> None:
         self._refused_since, self._refusal_alarmed = None, False
 
-    async def today(self, now_ms: int) -> float:
-        return await self.store.enrich_spend(utc_day(now_ms))
+    async def today(self, now_ms: int, scope: str = "event") -> float:
+        return await self.store.analysis_spend(utc_day(now_ms), scope)
 
-    async def add(self, now_ms: int, usd: float) -> None:
+    async def add(self, now_ms: int, usd: float, scope: str = "event") -> None:
         if usd > 0:
-            await self.store.add_enrich_spend(utc_day(now_ms), usd)
+            await self.store.add_analysis_spend(utc_day(now_ms), scope, usd)
 
-    async def over(self, now_ms: int) -> bool:
-        spent, cap = await self.today(now_ms), config.ENRICH["DAILY_USD"]
+    async def over(self, now_ms: int, scope: str = "event") -> bool:
+        spent, cap = await self.today(now_ms, scope), cap_of(scope)
         if spent < cap:
             return False
         day = utc_day(now_ms)
-        if self._alarmed != day:
-            self._alarmed = day
-            logger.error(f"[ALARM] enrich_spend: ${spent:.4f} spent on {day}, cap "
-                         f"${cap:.2f}; enrichment paused until the next UTC day")
+        if self._alarmed.get(scope) != day:
+            self._alarmed[scope] = day
+            kind = "enrich_spend" if scope == "event" else f"{scope}_spend"
+            logger.error(f"[ALARM] {kind}: ${spent:.4f} spent on {day}, cap "
+                         f"${cap:.2f}; {scope} analysis paused until the next UTC day")
         return True
 
 
-def _logged(ev: EventRecord, model: str, cost: float) -> float:
-    logger.info(f"[ENRICH] event {ev.id} {model} cost ${cost:.7f}")
+def cap_of(scope: str) -> float:
+    return config.ENRICH["DAILY_USD" if scope == "event" else "FEED_DAILY_USD"]
+
+
+def _logged(s: Subject, model: str, cost: float) -> float:
+    logger.info(f"[ENRICH] {s.kind} {s.id} {model} cost ${cost:.7f}")
     return cost
 
 
@@ -303,80 +394,133 @@ def _retry_ms(now_ms: int, attempts: int) -> int:
     return now_ms + int(wait * 1000)
 
 
-async def enrich_one(store: Store, router: Router, spend: Spend, row: EnrichRow,
+async def _skip(store: Store, row: AnalysisRow, now_ms: int, why: Optional[str] = None,
+                **fields) -> str:
+    await store.finish_analysis(replace(row, status=SKIPPED, error=why, done_ms=now_ms,
+                                        **fields))
+    return SKIPPED
+
+
+async def _ask(router: Router, s: Subject) -> Tuple[dict, dict, str, float]:
+    """One chat call: the market questions when the data is loaded, the subject may be asked
+    them and its text names a candidate, else the basic fields. Returns the parsed fields, the
+    market fields, the analysis version and the cost."""
+    c = config.ENRICH
+    data = market.get() if market_on(s) else None
+    cands = (data.finder.find(s.title, s.text[:config.MARKET["BODY_CHARS"]],
+                              config.MARKET["MAX_ASSETS"]) if data else [])
+    if not cands:
+        got, cost = await router.chat(chat_body(s), c["MAX_PROMPT"], c["MAX_COMPLETION"])
+        return parse(got), {}, "basic", _logged(s, c["MODEL"], cost)
+    qs = market.questions_for(data, cands)
+    got, cost = await router.chat(market_body(data, s, qs), c["MAX_PROMPT"], c["MAX_COMPLETION"])
+    _logged(s, c["MODEL"], cost)
+    ans = market.normalise(got.get(data.prompt["questions_key"]), qs)
+    fields = market.build(data, cands, ans, trust=s.trust, published_ms=s.published_ms,
+                          found_ms=s.first_seen_ms,
+                          lang=market.detect_language(s.title, s.text))
+    return parse(got), fields, data.version, cost
+
+
+async def enrich_one(store: Store, router: Router, spend: Spend, row: AnalysisRow,
                      now_ms: Optional[int] = None) -> str:
-    """Enrich one taken row; returns its outcome (done, skipped, failed or retry)."""
+    """Analyse one taken row; returns its outcome (done, skipped, failed or retry)."""
     from alpharidge_ai.verify.fetch import Paced
 
     now_ms = now_ms or _now_ms()
-    s = config.ENRICH
-    ev = await store.get_event(row.event_id)
-    owner = await scoop_owner(store, ev) if ev is not None and ev.first_claim_id is None else None
-    if ev is None or not await qualifies(store, ev, owner):
-        await store.finish_enrichment(replace(row, status=SKIPPED, done_ms=now_ms))
-        return SKIPPED
-    last = row.attempts >= s["MAX_ATTEMPTS"]
-    cost, out, vec, error = 0.0, None, None, None
+    c = config.ENRICH
+    scope, kind, sid = SCOPE[row.subject_kind], row.subject_kind, row.subject_id
+    ev = item = None
+    lang = None
+    if kind == EVENT:
+        ev = await store.get_event(sid)
+        owner = (await scoop_owner(store, ev)
+                 if ev is not None and ev.first_claim_id is None else None)
+        if ev is None or not await qualifies(store, ev, owner):
+            return await _skip(store, row, now_ms)
+    else:
+        item = await store.get_feed_item(sid)
+        if item is None:
+            return await _skip(store, row, now_ms, "gone")
+        claim = await feeds.claim_of(store, item)
+        if claim is not None:
+            await store.link_feed_item(item.id, claim.id, claim.event_id)
+            return await _skip(store, row, now_ms, "dup_claim")
+        if not (item.title or item.text or item.summary):
+            return await _skip(store, row, now_ms, "no_text")
+        lang = market.detect_language(item.title, item.text or item.summary)
+        if lang != "en":
+            return await _skip(store, row, now_ms, f"lang_{lang}",
+                               market={"detected_language": lang})
+    last = row.attempts >= c["MAX_ATTEMPTS"]
+    cost, out, fields, version, vec, error = 0.0, None, {}, None, None, None
     try:
-        url, text = await _page(ev, store)
-        got, c = await router.chat(chat_body(ev, url, text), s["MAX_PROMPT"],
-                                   s["MAX_COMPLETION"])
-        cost += _logged(ev, s["MODEL"], c)
-        out = parse(got)
+        s = await _event_subject(store, ev) if ev is not None else _item_subject(item)
+        out, fields, version, c1 = await _ask(router, s)
+        cost += c1
         if not out["summary"]:
-            raise CallFailed(f"{s['MODEL']}: no summary")
-        vec, c = await router.embed(embed_body(ev, out["summary"]), s["EMBED_MAX_PROMPT"])
-        cost += _logged(ev, s["EMBED_MODEL"], c)
+            raise CallFailed(f"{c['MODEL']}: no summary")
+        vec, c2 = await router.embed(embed_body(s.title, out["summary"]), c["EMBED_MAX_PROMPT"])
+        cost += _logged(s, c["EMBED_MODEL"], c2)
     except Paced as e:
-        await spend.add(now_ms, cost)
-        await store.defer_enrichment(row.event_id, row.attempts,
-                                     now_ms + int(e.wait_s * 1000) + 1, "paced", count=False)
+        await spend.add(now_ms, cost, scope)
+        await store.defer_analysis(kind, sid, row.attempts, now_ms + int(e.wait_s * 1000) + 1,
+                                   "paced", count=False)
         return "retry"
     except CallFailed as e:
+        cost += e.cost
         if e.refused:
-            await spend.add(now_ms, cost)
+            await spend.add(now_ms, cost, scope)
             spend.refused(now_ms, str(e))
-            logger.warning(f"[ENRICH] event {ev.id} refused: {e}; retrying in {REFUSED_WAIT_S}s")
-            await store.defer_enrichment(row.event_id, row.attempts,
-                                         now_ms + REFUSED_WAIT_S * 1000, str(e)[:300],
-                                         count=False)
+            logger.warning(f"[ENRICH] {kind} {sid} refused: {e}; retrying in {REFUSED_WAIT_S}s")
+            await store.defer_analysis(kind, sid, row.attempts, now_ms + REFUSED_WAIT_S * 1000,
+                                       str(e)[:300], count=False)
             return "retry"
         error = str(e)[:300]
     except Exception as e:
         error = repr(e)[:300]
-    await spend.add(now_ms, cost)
+    await spend.add(now_ms, cost, scope)
     if error is not None and not (last and out is not None and out["summary"]):
         if not last:
-            logger.warning(f"[ENRICH] event {ev.id} attempt {row.attempts}: {error}")
-            await store.defer_enrichment(row.event_id, row.attempts,
-                                         _retry_ms(now_ms, row.attempts), error)
+            logger.warning(f"[ENRICH] {kind} {sid} attempt {row.attempts}: {error}")
+            await store.defer_analysis(kind, sid, row.attempts, _retry_ms(now_ms, row.attempts),
+                                       error)
             return "retry"
-        logger.warning(f"[ENRICH] event {ev.id} failed after {row.attempts} attempts: {error}")
-        await store.finish_enrichment(replace(row, status=FAILED, error=error,
-                                              cost_usd=row.cost_usd + cost, done_ms=now_ms))
+        logger.warning(f"[ENRICH] {kind} {sid} failed after {row.attempts} attempts: {error}")
+        await store.finish_analysis(replace(row, status=FAILED, error=error,
+                                            cost_usd=row.cost_usd + cost, done_ms=now_ms))
         return FAILED
     spend.answered()
-    done = replace(row, status=DONE, confidence=ev.confidence, summary=out["summary"],
-                   sentiment=out["sentiment"], sentiment_score=out["score"],
-                   country=out["country"], region=out["region"],
-                   cost_usd=row.cost_usd + cost, error=error, done_ms=now_ms)
-    if not await store.finish_enrichment(done, vec):
-        logger.warning(f"[ENRICH] event {ev.id}: row moved on, result dropped")
+    if lang is not None and not fields:
+        fields = {"detected_language": lang}
+    done = replace(row, status=DONE, confidence=ev.confidence if ev is not None else None,
+                   summary=out["summary"], sentiment=out["sentiment"],
+                   sentiment_score=out["score"], country=out["country"], region=out["region"],
+                   cost_usd=row.cost_usd + cost, error=error, done_ms=now_ms, market=fields,
+                   analysis_version=version, model=c["MODEL"], transport="chat")
+    if not await store.finish_analysis(done, vec):
+        logger.warning(f"[ENRICH] {kind} {sid}: row moved on, result dropped")
     return DONE
 
 
 async def run_once(store: Store, router: Router, spend: Spend, now_ms: int) -> int:
-    """One pass: take due rows while the day's spend is under the cap, and enrich them."""
-    if await spend.over(now_ms):
-        return 0
-    backfill = await spend.today(now_ms) < config.ENRICH["BACKFILL_DAILY_USD"]
-    rows = await store.take_enrichments(config.ENRICH["CONCURRENCY"], LEASE_MS, now_ms,
-                                        backfill)
+    """One pass: per scope under its day's cap, take due rows and analyse them."""
+    rows = []
+    for kind in (EVENT, FEED_ITEM):
+        scope = SCOPE[kind]
+        if kind == FEED_ITEM and not feed_on():
+            continue
+        if await spend.over(now_ms, scope):
+            continue
+        backfill = (kind == EVENT and await spend.today(now_ms, scope)
+                    < config.ENRICH["BACKFILL_DAILY_USD"])
+        rows += await store.take_analyses(kind, config.ENRICH["CONCURRENCY"], LEASE_MS, now_ms,
+                                          backfill)
     got = await asyncio.gather(*(enrich_one(store, router, spend, r, now_ms) for r in rows),
                                return_exceptions=True)
     for r, g in zip(rows, got):
         if isinstance(g, BaseException):
-            logger.warning(f"[ENRICH] event {r.event_id}: {g!r}")
+            logger.warning(f"[ENRICH] {r.subject_kind} {r.subject_id}: {g!r}")
     return len(rows)
 
 
@@ -387,14 +531,18 @@ def make_router() -> Router:
 async def run_forever(store: Store) -> None:
     check_settings()
     router, spend, last_discover = make_router(), Spend(store), 0.0
+    data = market.get()
     logger.info(f"[ENRICH] on: {config.ENRICH['MODEL']}, cap "
-                f"${config.ENRICH['DAILY_USD']:.2f}/day")
+                f"${config.ENRICH['DAILY_USD']:.2f}/day events, "
+                f"${config.ENRICH['FEED_DAILY_USD']:.2f}/day feed items, market "
+                f"{data.version if data else 'off'}")
     while True:
         try:
             now_ms = _now_ms()
             if time.monotonic() - last_discover >= DISCOVER_S:
                 last_discover = time.monotonic()
                 await discover(store, now_ms)
+                await discover_feed(store, now_ms)
             await run_once(store, router, spend, now_ms)
         except Exception as e:
             logger.error(f"[ENRICH] pass failed: {e!r}")

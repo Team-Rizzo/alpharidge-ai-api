@@ -379,11 +379,21 @@ class EventQuery:
     limit: int = 50
 
 
+# Market fields of an analysis (app/services/market.py), its column names.
+MARKET_FIELDS = (
+    "market_sentiment", "overall_sentiment_score", "sector_symbol", "sector_id", "impact_level",
+    "content_type", "factual_confidence", "event_type", "primary_geo", "market_relevant",
+    "is_sponsored", "credibility_flag", "staleness_flag", "detected_language",
+    "mentioned_assets", "assets", "candidates", "decisions")
+EVENT, FEED_ITEM = "event", "feed_item"
+
+
 @dataclass
-class EnrichRow:
-    """An event's enrichment: pending, running, done, failed or skipped. Summary, sentiment
-    and the embedding live on the event."""
-    event_id: int
+class AnalysisRow:
+    """A published event's or feed item's analysis: pending, running, done, failed or skipped.
+    `market` holds the MARKET_FIELDS when the market questions were asked."""
+    subject_kind: str
+    subject_id: int
     status: str = "pending"
     backfill: bool = False
     attempts: int = 0
@@ -397,6 +407,45 @@ class EnrichRow:
     cost_usd: float = 0.0
     error: Optional[str] = None
     done_ms: Optional[int] = None
+    market: Dict[str, object] = field(default_factory=dict)
+    analysis_version: Optional[str] = None
+    model: Optional[str] = None
+    transport: Optional[str] = None
+
+
+@dataclass
+class SourceFeed:
+    """A feed the scraper polls: rss, x, telegram, filing and so on."""
+    kind: str
+    outlet: str
+    url: Optional[str] = None
+    handle: Optional[str] = None
+    category: Optional[str] = None
+    trust: Optional[float] = None
+    lang: Optional[str] = None
+    enabled: bool = True
+    id: int = 0
+
+
+@dataclass
+class FeedItem:
+    """An item read from a feed; outlet and trust are its feed's."""
+    kind: str
+    url: str
+    url_norm: str
+    feed_id: Optional[int] = None
+    title: Optional[str] = None
+    summary: Optional[str] = None
+    text: Optional[str] = None
+    published_ms: Optional[int] = None
+    first_seen_ms: Optional[int] = None
+    lang: Optional[str] = None
+    event_id: Optional[int] = None
+    claim_id: Optional[int] = None
+    extras: dict = field(default_factory=dict)
+    outlet: Optional[str] = None
+    trust: Optional[float] = None
+    id: int = 0
 
 
 @dataclass
@@ -627,30 +676,51 @@ class Store(Protocol):
     async def reverify_in_epochs(self, epochs: Sequence[int]) -> List[ReverifyRow]: ...
     async def enrich_candidates(self, confidences: Sequence[str], since_ms: int, until_ms: int,
                                 limit: int) -> List[Tuple[EventRecord, Optional[str]]]:
-        """Events published in [since_ms, until_ms], not held, with no enrichment row and one
+        """Events published in [since_ms, until_ms], not held, with no analysis row and one
         of the confidences or unverified with no first claim (a scoop), oldest first; a scoop
         with the owner (coldkey, else hotkey) of its first won scoop claim."""
-    async def add_enrichments(self, event_ids: Sequence[int], run_ms: int,
-                              backfill: bool = False, status: str = "pending") -> int:
-        """Rows for the events that have none; returns how many were added."""
-    async def reopen_enrichments(self, confidences: Sequence[str], run_ms: int) -> int:
-        """Skipped rows whose event now has one of the confidences and no hold, back to
+    async def add_analyses(self, kind: str, ids: Sequence[int], run_ms: int,
+                           backfill: bool = False, status: str = "pending",
+                           error: Optional[str] = None) -> int:
+        """Rows for the subjects that have none; returns how many were added."""
+    async def reopen_analyses(self, confidences: Sequence[str], run_ms: int) -> int:
+        """Skipped event rows whose event now has one of the confidences and no hold, back to
         pending."""
-    async def take_enrichments(self, limit: int, lease_ms: int, now_ms: int,
-                               backfill: bool) -> List[EnrichRow]:
-        """Due rows, pending or with a lapsed lease, marked running with one more attempt;
-        backfill rows only when `backfill`, after the others."""
-    async def finish_enrichment(self, row: EnrichRow,
-                                embedding: Optional[Sequence[float]] = None) -> bool:
-        """Store a taken row's outcome, and on the event its summary, sentiment and embedding,
-        if the row is still running on the same attempt."""
-    async def defer_enrichment(self, event_id: int, attempts: int, run_ms: int,
-                               error: Optional[str], count: bool = True) -> bool:
+    async def take_analyses(self, kind: str, limit: int, lease_ms: int, now_ms: int,
+                            backfill: bool) -> List[AnalysisRow]:
+        """Due rows of a kind, pending or with a lapsed lease, marked running with one more
+        attempt; backfill rows only when `backfill`, after the others."""
+    async def finish_analysis(self, row: AnalysisRow,
+                              embedding: Optional[Sequence[float]] = None) -> bool:
+        """Store a taken row's outcome and embedding, if the row is still running on the same
+        attempt; for an event also its summary, sentiment and embedding on the event."""
+    async def defer_analysis(self, kind: str, subject_id: int, attempts: int, run_ms: int,
+                             error: Optional[str], count: bool = True) -> bool:
         """Back to pending at run_ms, if still running on that attempt; `count` False gives
         the attempt back."""
-    async def get_enrichment(self, event_id: int) -> Optional[EnrichRow]: ...
-    async def enrich_spend(self, day: date) -> float: ...
-    async def add_enrich_spend(self, day: date, usd: float) -> None: ...
+    async def get_analysis(self, kind: str, subject_id: int) -> Optional[AnalysisRow]: ...
+    async def analysis_spend(self, day: date, scope: str) -> float: ...
+    async def add_analysis_spend(self, day: date, scope: str, usd: float) -> None: ...
+    async def analysis_page(self, kind: Optional[str], after: Optional[Tuple[int, str, int]],
+                            limit: int, now_ms: int, settled_only: bool = True) -> List[dict]:
+        """Done analyses after the (done_ms, kind, id) cursor in that order, each as a dict of
+        its columns (embedding a list) with its subject: title, url, published_ms,
+        first_seen_ms, lang, outlet, and an event's id, event_type, category, confidence and
+        event_date. An event's url is its first claim's page once that claim has settled by
+        now_ms, or at once when not `settled_only`; its published_ms is when it was
+        published."""
+    async def add_source_feed(self, row: SourceFeed) -> SourceFeed:
+        """The feed with this kind and url (or handle), added if new."""
+    async def add_feed_items(self, items: Sequence[FeedItem]) -> List[FeedItem]:
+        """The items whose url_norm is new, with their ids."""
+    async def get_feed_item(self, item_id: int) -> Optional[FeedItem]: ...
+    async def feed_item_candidates(self, since_ms: int, until_ms: int,
+                                   limit: int) -> List[int]:
+        """Feed items first seen in [since_ms, until_ms] with no analysis row, oldest first."""
+    async def link_feed_item(self, item_id: int, claim_id: int,
+                             event_id: Optional[int]) -> None: ...
+    async def claims_at_urls(self, urls: Sequence[str]) -> List[ClaimRow]:
+        """Claims whose source_url is exactly one of the urls."""
     async def read_only_json(self, sql: str, timeout_ms: int):
         """The one value `sql` selects, run read only and cut off after timeout_ms."""
     async def similar_events(self, event_id: Optional[int], vector: Optional[list],

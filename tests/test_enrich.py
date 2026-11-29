@@ -1,4 +1,5 @@
-"""Event enrichment: which events qualify, the stored answer, the cost guards and claiming."""
+"""Event analysis, basic fields: which events qualify, the stored answer, the cost guards and
+claiming."""
 
 import asyncio
 import json
@@ -10,7 +11,7 @@ import pytest
 
 from app import config
 from app.services import enrich, ops, product, quality
-from app.services.store import ClaimRow, EnrichRow, EventRecord, MemoryStore
+from app.services.store import EVENT, AnalysisRow, ClaimRow, EventRecord, MemoryStore
 
 T0 = 1_795_000_000_000
 DAY = enrich.utc_day(T0)
@@ -57,7 +58,7 @@ def on(monkeypatch):
     monkeypatch.setattr(config, "ENRICH_KEY", "test-enrich-key")
 
     async def page(ev, store):
-        return "https://news.example/a", "Acme Inc. bought Beta Systems in California."
+        return "https://news.example/a", "Acme Inc. bought Beta Systems in California.", None, 0.7
     monkeypatch.setattr(enrich, "_page", page)
     return Fake()
 
@@ -79,6 +80,11 @@ async def _event(store, confidence="reported", first_claim=True, publish_ms=T0 -
     return await store.get_event(ev.id)
 
 
+def ev_rows(store):
+    return {i: r for (k, i), r in store.analysis_rows.items() if k == EVENT}
+
+
+
 async def _run(store, fake, now=T0):
     return await enrich.run_once(store, fake.router(), enrich.Spend(store), now)
 
@@ -89,7 +95,7 @@ def test_off_by_default():
 
 async def test_off_raises_no_alarm_and_calls_nothing():
     store = MemoryStore()
-    await store.add_enrich_spend(DAY, 99.0)
+    await store.add_analysis_spend(DAY, "event", 99.0)
     assert await ops._enrich_spend(store, T0) == []
 
 
@@ -112,7 +118,7 @@ async def test_which_events_qualify(on, monkeypatch):
     unpublished = await _event(store, "reported", publish_ms=T0 + 60_000)
 
     assert await enrich.discover(store, T0) == (3, 2)
-    rows = store.enrich_rows
+    rows = ev_rows(store)
     assert {i for i, r in rows.items() if r.status == "pending"} == {
         confirmed.id, reported.id, good.id}
     assert rows[poor.id].status == rows[few.id].status == "skipped"
@@ -122,7 +128,7 @@ async def test_which_events_qualify(on, monkeypatch):
 
     await store.update_event(poor.id, confidence="confirmed")
     await enrich.discover(store, T0 + 1)
-    assert store.enrich_rows[poor.id].status == "pending"
+    assert ev_rows(store)[poor.id].status == "pending"
 
 
 async def _decided(store, coldkey, n, junk=False):
@@ -184,13 +190,13 @@ async def test_enriches_an_event_with_pinned_capped_requests(on):
     await enrich.discover(store, T0)
     assert await _run(store, on) == 1
 
-    row = await store.get_enrichment(ev.id)
+    row = await store.get_analysis(EVENT, ev.id)
     assert (row.status, row.summary, row.sentiment, row.sentiment_score, row.country,
             row.region, row.confidence) == (
         "done", "Acme bought Beta on 1 Nov.", "positive", 0.5, "US", "California", "confirmed")
     assert len(store.embeddings[ev.id]) == 384
     assert row.cost_usd == pytest.approx(0.0002001)
-    assert await store.enrich_spend(DAY) == pytest.approx(0.0002001)
+    assert await store.analysis_spend(DAY, "event") == pytest.approx(0.0002001)
 
     (chat,), (emb,) = (on.calls(p) for p in ("completions", "embeddings"))
     assert {p for p, _ in on.sent} == {"completions", "embeddings"}
@@ -213,7 +219,7 @@ async def test_null_country_is_stored_as_null(on):
     on.luna = _luna(country=None, region=None, label="negative", score=-0.6)
     await enrich.discover(store, T0)
     await _run(store, on)
-    row = await store.get_enrichment(ev.id)
+    row = await store.get_analysis(EVENT, ev.id)
     assert (row.summary, row.country, row.region, row.sentiment, row.sentiment_score) == (
         "Acme bought Beta on 1 Nov.", None, None, "negative", -0.6)
     assert product.enrichment_json(row)["country"] is None
@@ -228,7 +234,7 @@ async def test_price_refusal_waits_and_keeps_its_attempts(on, monkeypatch):
     await enrich.discover(store, T0)
     for n in range(3):
         await _run(store, on, T0 + n * enrich.REFUSED_WAIT_S * 1000)
-        row = store.enrich_rows[ev.id]
+        row = ev_rows(store)[ev.id]
         assert (row.status, row.attempts) == ("pending", 0)
         assert row.run_ms == T0 + (n + 1) * enrich.REFUSED_WAIT_S * 1000
         assert "HTTP 404" in row.error
@@ -236,7 +242,7 @@ async def test_price_refusal_waits_and_keeps_its_attempts(on, monkeypatch):
 
     del on.fail["completions"]
     await _run(store, on, row.run_ms)
-    assert store.enrich_rows[ev.id].status == "done" and ev.id in store.embeddings
+    assert ev_rows(store)[ev.id].status == "done" and ev.id in store.embeddings
 
 
 async def test_an_hour_of_refusals_raises_one_alarm(on, monkeypatch):
@@ -253,7 +259,7 @@ async def test_an_hour_of_refusals_raises_one_alarm(on, monkeypatch):
     assert errors[0].startswith("[ALARM] enrich_refused: every call refused for 60 min")
     del on.fail["completions"]
     await enrich.run_once(store, router, spend, T0 + 4 * enrich.REFUSED_WAIT_S * 1000)
-    assert store.enrich_rows[ev.id].status == "done" and spend._refused_since is None
+    assert ev_rows(store)[ev.id].status == "done" and spend._refused_since is None
 
 
 async def test_failed_call_is_retried_later_then_fails(on, monkeypatch):
@@ -263,13 +269,13 @@ async def test_failed_call_is_retried_later_then_fails(on, monkeypatch):
     on.fail["completions"] = (500, "server error")
     await enrich.discover(store, T0)
     await _run(store, on)
-    row = store.enrich_rows[ev.id]
+    row = ev_rows(store)[ev.id]
     assert (row.status, row.attempts) == ("pending", 1)
     assert row.run_ms == T0 + int(config.ENRICH["RETRY_S"] * 1000)
     assert "HTTP 500" in row.error
 
     await _run(store, on, row.run_ms)
-    row = store.enrich_rows[ev.id]
+    row = ev_rows(store)[ev.id]
     assert (row.status, row.attempts) == ("failed", 2)
     assert ev.id not in store.embeddings
 
@@ -281,7 +287,7 @@ async def test_embedding_failure_on_the_last_attempt_keeps_the_answer(on, monkey
     on.fail["embeddings"] = (502, "bad gateway")
     await enrich.discover(store, T0)
     await _run(store, on)
-    row = await store.get_enrichment(ev.id)
+    row = await store.get_analysis(EVENT, ev.id)
     assert (row.status, row.summary, row.country, row.sentiment) == (
         "done", "Acme bought Beta on 1 Nov.", "US", "positive")
     assert "HTTP 502" in row.error and ev.id not in store.embeddings
@@ -291,7 +297,7 @@ async def test_daily_cap_pauses_and_alarms(on, monkeypatch):
     store = MemoryStore()
     await _event(store)
     await enrich.discover(store, T0)
-    await store.add_enrich_spend(DAY, config.ENRICH["DAILY_USD"])
+    await store.add_analysis_spend(DAY, "event", config.ENRICH["DAILY_USD"])
     spend = enrich.Spend(store)
     errors = []
     monkeypatch.setattr(enrich.logger, "error", errors.append)
@@ -311,14 +317,14 @@ async def test_backfill_rows_wait_for_live_ones_and_their_own_cap(on):
     live = await _event(store)
     await enrich.discover(store, T0, since_ms=0, backfill=True, limit=1)
     await enrich.discover(store, T0)
-    assert store.enrich_rows[old.id].backfill and not store.enrich_rows[live.id].backfill
+    assert ev_rows(store)[old.id].backfill and not ev_rows(store)[live.id].backfill
 
-    await store.add_enrich_spend(DAY, config.ENRICH["BACKFILL_DAILY_USD"])
-    taken = await store.take_enrichments(5, enrich.LEASE_MS, T0, backfill=False)
-    assert [r.event_id for r in taken] == [live.id]
-    await store.defer_enrichment(live.id, 1, T0, None, count=False)
-    taken = await store.take_enrichments(5, enrich.LEASE_MS, T0, backfill=True)
-    assert [r.event_id for r in taken] == [live.id, old.id]
+    await store.add_analysis_spend(DAY, "event", config.ENRICH["BACKFILL_DAILY_USD"])
+    taken = await store.take_analyses(EVENT, 5, enrich.LEASE_MS, T0, backfill=False)
+    assert [r.subject_id for r in taken] == [live.id]
+    await store.defer_analysis(EVENT, live.id, 1, T0, None, count=False)
+    taken = await store.take_analyses(EVENT, 5, enrich.LEASE_MS, T0, backfill=True)
+    assert [r.subject_id for r in taken] == [live.id, old.id]
 
 
 async def test_claiming_is_once_per_lease(on):
@@ -326,18 +332,18 @@ async def test_claiming_is_once_per_lease(on):
     ev = await _event(store)
     await enrich.discover(store, T0)
     await enrich.discover(store, T0)
-    assert len(store.enrich_rows) == 1
-    a, b = await asyncio.gather(store.take_enrichments(5, enrich.LEASE_MS, T0, False),
-                                store.take_enrichments(5, enrich.LEASE_MS, T0, False))
+    assert len(ev_rows(store)) == 1
+    a, b = await asyncio.gather(store.take_analyses(EVENT, 5, enrich.LEASE_MS, T0, False),
+                                store.take_analyses(EVENT, 5, enrich.LEASE_MS, T0, False))
     assert len(a) + len(b) == 1
     (row,) = a or b
-    assert await store.take_enrichments(5, enrich.LEASE_MS, T0 + 1000, False) == []
+    assert await store.take_analyses(EVENT, 5, enrich.LEASE_MS, T0 + 1000, False) == []
 
-    (again,) = await store.take_enrichments(5, enrich.LEASE_MS, T0 + enrich.LEASE_MS + 1, False)
+    (again,) = await store.take_analyses(EVENT, 5, enrich.LEASE_MS, T0 + enrich.LEASE_MS + 1, False)
     assert again.attempts == row.attempts + 1
-    assert not await store.finish_enrichment(EnrichRow(**{**row.__dict__, "status": "done"}))
-    assert not await store.defer_enrichment(ev.id, row.attempts, T0, "late")
-    assert await store.finish_enrichment(EnrichRow(**{**again.__dict__, "status": "done"}))
+    assert not await store.finish_analysis(AnalysisRow(**{**row.__dict__, "status": "done"}))
+    assert not await store.defer_analysis(EVENT, ev.id, row.attempts, T0, "late")
+    assert await store.finish_analysis(AnalysisRow(**{**again.__dict__, "status": "done"}))
 
 
 async def test_two_workers_call_each_event_once(on):
@@ -349,7 +355,7 @@ async def test_two_workers_call_each_event_once(on):
     await asyncio.gather(*(enrich.run_once(store, on.router(), spend, T0) for _ in range(3)))
     await asyncio.gather(*(enrich.run_once(store, on.router(), spend, T0) for _ in range(3)))
     assert len(on.calls("completions")) == 6
-    assert {r.status for r in store.enrich_rows.values()} == {"done"}
+    assert {r.status for r in ev_rows(store).values()} == {"done"}
 
 
 async def test_event_no_longer_qualifying_is_skipped_without_calls(on):
@@ -358,7 +364,7 @@ async def test_event_no_longer_qualifying_is_skipped_without_calls(on):
     await enrich.discover(store, T0)
     await store.update_event(ev.id, confidence="line")
     await _run(store, on)
-    assert store.enrich_rows[ev.id].status == "skipped" and on.sent == []
+    assert ev_rows(store)[ev.id].status == "skipped" and on.sent == []
 
 
 def test_models_must_be_pinned(monkeypatch):

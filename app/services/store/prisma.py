@@ -14,10 +14,11 @@ from app.services.entities import canonical_id, record_from, refreshes
 from app.utils.clock import ms as _ms
 from app.services.store.rows import (
     BEHIND, CHECKED, DECIDED, INTAKE_REJECTS, PASSED, PRIZE_ROUTES, QUALITY_PAID, SCOOP_MISSES, WON, AccuracyCheckRow, AnswerKeyRow,
-    ClaimHead, ClaimRow, DuplicateClaim, DuplicateEvent, EnrichRow, EventFactRow, EventRecord, FeedRow, HotkeyStats,
+    ClaimHead, ClaimRow, DuplicateClaim, DuplicateEvent, EventFactRow, EventRecord, FeedRow, HotkeyStats,
     Job, JudgeItemRow, JudgePostRow, LedgerRow, MinerAccuracyRow, MinerStats, OwnerRow, PageRuleRow, ReverifyRow,
     ScoopCandidateRow,
     SourceEventRow, SourceFetchRow, SourceRow, SourceTrustRow, TrustLogRow,
+    MARKET_FIELDS, AnalysisRow, FeedItem, SourceFeed,
 )
 
 
@@ -1301,72 +1302,233 @@ class PrismaStore:
             "OR (confidence = 'unverified' AND first_claim_id IS NULL)) AND hold IS NULL "
             "AND publish_at >= to_timestamp($2::double precision / 1000) "
             "AND publish_at <= to_timestamp($3::double precision / 1000) "
-            "AND NOT EXISTS (SELECT 1 FROM event_enrichment x WHERE x.event_id = e.id) "
+            "AND NOT EXISTS (SELECT 1 FROM analysis x "
+            "WHERE x.subject_kind = 'event' AND x.subject_id = e.id) "
             "ORDER BY publish_at, id LIMIT $4) q ORDER BY q.publish_at, q.id",
             ",".join(confidences), since_ms, until_ms, limit, ",".join(WON))
         return [(_event_from(r), r.get("owner")) for r in rows]
 
-    async def add_enrichments(self, event_ids, run_ms, backfill=False, status="pending"):
-        if not event_ids:
+    async def add_analyses(self, kind, ids, run_ms, backfill=False, status="pending",
+                           error=None):
+        if not ids:
             return 0
         return await self.db.execute_raw(
-            "INSERT INTO event_enrichment (event_id, run_at, backfill, status) "
-            "SELECT unnest(string_to_array($1, ','))::int, "
-            "to_timestamp($2::double precision / 1000), $3::boolean, $4 ON CONFLICT DO NOTHING",
-            ",".join(str(int(i)) for i in event_ids), run_ms, bool(backfill), status)
+            "INSERT INTO analysis (subject_kind, subject_id, run_at, backfill, status, error) "
+            "SELECT $5, unnest(string_to_array($1, ','))::bigint, "
+            "to_timestamp($2::double precision / 1000), $3::boolean, $4, $6 "
+            "ON CONFLICT DO NOTHING",
+            ",".join(str(int(i)) for i in ids), run_ms, bool(backfill), status, kind, error)
 
-    async def reopen_enrichments(self, confidences, run_ms):
+    async def reopen_analyses(self, confidences, run_ms):
         return await self.db.execute_raw(
-            "UPDATE event_enrichment x SET status = 'pending', "
+            "UPDATE analysis x SET status = 'pending', "
             "run_at = to_timestamp($2::double precision / 1000) FROM events e "
-            "WHERE e.id = x.event_id AND x.status = 'skipped' AND e.hold IS NULL "
-            "AND e.confidence = ANY(string_to_array($1, ','))", ",".join(confidences), run_ms)
+            "WHERE x.subject_kind = 'event' AND e.id = x.subject_id AND x.status = 'skipped' "
+            "AND e.hold IS NULL AND e.confidence = ANY(string_to_array($1, ','))",
+            ",".join(confidences), run_ms)
 
-    async def take_enrichments(self, limit, lease_ms, now_ms, backfill):
+    async def take_analyses(self, kind, limit, lease_ms, now_ms, backfill):
         rows = await self.db.query_raw(
-            "UPDATE event_enrichment x SET status = 'running', attempts = x.attempts + 1, "
-            "locked_at = to_timestamp($1::double precision / 1000) WHERE x.event_id IN ("
-            "SELECT event_id FROM event_enrichment "
-            "WHERE run_at <= to_timestamp($1::double precision / 1000) "
+            "UPDATE analysis x SET status = 'running', attempts = x.attempts + 1, "
+            "locked_at = to_timestamp($1::double precision / 1000) "
+            "WHERE x.subject_kind = $5 AND x.subject_id IN ("
+            "SELECT subject_id FROM analysis WHERE subject_kind = $5 "
+            "AND run_at <= to_timestamp($1::double precision / 1000) "
             "AND ($4::boolean OR NOT backfill) AND (status = 'pending' OR (status = 'running' "
             "AND locked_at < to_timestamp($2::double precision / 1000))) "
-            "ORDER BY backfill, run_at, event_id LIMIT $3 FOR UPDATE SKIP LOCKED) "
-            f"RETURNING {_ENRICH_COLS}", now_ms, now_ms - lease_ms, limit, bool(backfill))
-        return sorted((_enrich_from(r) for r in rows),
-                      key=lambda r: (r.backfill, r.run_ms, r.event_id))
+            "ORDER BY backfill, run_at, subject_id LIMIT $3 FOR UPDATE SKIP LOCKED) "
+            f"RETURNING {_ANALYSIS_COLS}", now_ms, now_ms - lease_ms, limit, bool(backfill),
+            kind)
+        return sorted((_analysis_from(r) for r in rows),
+                      key=lambda r: (r.backfill, r.run_ms, r.subject_id))
 
-    async def finish_enrichment(self, row, embedding=None):
-        vec = None if embedding is None else "[" + ",".join(
-            repr(float(v)) for v in embedding) + "]"
+    async def finish_analysis(self, row, embedding=None):
+        vec = _vector(embedding)
+        m = row.market or {}
+        market = [m.get(f) for f in _MARKET_SET]
+        market = [json.dumps(v) if f in _MARKET_JSON and v is not None else v
+                  for f, v in zip(_MARKET_SET, market)]
+        n0 = 17
+        sets = ", ".join(f"{f} = ${n0 + i}{_MARKET_CASTS.get(f, '')}"
+                         for i, f in enumerate(_MARKET_SET))
         async with self.transaction() as tx:
             n = await tx.db.execute_raw(
-                "UPDATE event_enrichment SET status = $3, confidence = $4, sentiment_score = $5, "
-                "country = $6, region = $7, cost_usd = $8, error = $9, locked_at = NULL, "
-                "done_at = to_timestamp($10::double precision / 1000) "
-                "WHERE event_id = $1 AND status = 'running' AND attempts = $2",
-                row.event_id, row.attempts, row.status, row.confidence, row.sentiment_score,
-                row.country, row.region, float(row.cost_usd), row.error, row.done_ms)
+                "UPDATE analysis SET status = $4, confidence = $5, summary = $6, sentiment = $7, "
+                "sentiment_score = $8, country = $9, region = $10, cost_usd = $11, error = $12, "
+                "locked_at = NULL, done_at = to_timestamp($13::double precision / 1000), "
+                "analysis_version = $14, model = $15, transport = $16, "
+                f"embedding = COALESCE(${n0 + len(_MARKET_SET)}::text::vector, embedding), "
+                f"mentioned_assets = COALESCE(ARRAY(SELECT jsonb_array_elements_text("
+                f"${n0 + len(_MARKET_SET) + 1}::jsonb)), ARRAY[]::text[]), {sets} "
+                "WHERE subject_kind = $1 AND subject_id = $2::bigint AND status = 'running' "
+                "AND attempts = $3",
+                row.subject_kind, int(row.subject_id), row.attempts, row.status, row.confidence,
+                row.summary, row.sentiment, row.sentiment_score, row.country, row.region,
+                float(row.cost_usd), row.error, row.done_ms, row.analysis_version, row.model,
+                row.transport, *market, vec, json.dumps(list(m.get("mentioned_assets") or ())))
             if not n:
                 return False
-            await tx.db.execute_raw(
-                "UPDATE events SET summary = $2, sentiment = $3, "
-                "embedding = COALESCE($4::text::vector, embedding), updated_at = now() "
-                "WHERE id = $1", row.event_id, row.summary, row.sentiment, vec)
+            if row.subject_kind == "event":
+                await tx.db.execute_raw(
+                    "UPDATE events SET summary = $2, sentiment = $3, "
+                    "embedding = COALESCE($4::text::vector, embedding), updated_at = now() "
+                    "WHERE id = $1", int(row.subject_id), row.summary, row.sentiment, vec)
             return True
 
-    async def defer_enrichment(self, event_id, attempts, run_ms, error, count=True):
+    async def defer_analysis(self, kind, subject_id, attempts, run_ms, error, count=True):
         n = await self.db.execute_raw(
-            "UPDATE event_enrichment SET status = 'pending', locked_at = NULL, error = $4, "
+            "UPDATE analysis SET status = 'pending', locked_at = NULL, error = $4, "
             "run_at = to_timestamp($3::double precision / 1000), attempts = attempts - $5::int "
-            "WHERE event_id = $1 AND status = 'running' AND attempts = $2",
-            event_id, attempts, run_ms, error, 0 if count else 1)
+            "WHERE subject_kind = $6 AND subject_id = $1::bigint AND status = 'running' "
+            "AND attempts = $2",
+            int(subject_id), attempts, run_ms, error, 0 if count else 1, kind)
         return bool(n)
 
-    async def get_enrichment(self, event_id):
+    async def get_analysis(self, kind, subject_id):
         rows = await self.db.query_raw(
-            f"SELECT {_ENRICH_COLS}, e.summary, e.sentiment FROM event_enrichment x "
-            "JOIN events e ON e.id = x.event_id WHERE x.event_id = $1", event_id)
-        return _enrich_from(rows[0]) if rows else None
+            f"SELECT {_ANALYSIS_COLS} FROM analysis x "
+            "WHERE x.subject_kind = $1 AND x.subject_id = $2::bigint", kind, int(subject_id))
+        return _analysis_from(rows[0]) if rows else None
+
+    async def analysis_spend(self, day, scope):
+        rows = await self.db.query_raw(
+            "SELECT usd FROM analysis_spend WHERE day = $1::date AND scope = $2",
+            day.isoformat(), scope)
+        return float(rows[0]["usd"]) if rows else 0.0
+
+    async def add_analysis_spend(self, day, scope, usd):
+        await self.db.execute_raw(
+            "INSERT INTO analysis_spend (day, scope, usd, calls) VALUES ($1::date, $2, $3, 1) "
+            "ON CONFLICT (day, scope) DO UPDATE SET usd = analysis_spend.usd + EXCLUDED.usd, "
+            "calls = analysis_spend.calls + 1", day.isoformat(), scope, float(usd))
+
+    async def analysis_page(self, kind, after, limit, now_ms, settled_only=True):
+        args: list = [int(now_ms), bool(settled_only), int(limit)]
+        where = ["x.status = 'done'", "x.done_at IS NOT NULL"]
+        if kind is not None:
+            args.append(kind)
+            where.append(f"x.subject_kind = ${len(args)}")
+        if after is not None:
+            args += [int(after[0]), after[1], int(after[2])]
+            n = len(args)
+            where.append(f"(x.done_at, x.subject_kind, x.subject_id) > (to_timestamp("
+                         f"${n - 2}::double precision / 1000), ${n - 1}, ${n}::bigint)")
+        rows = await self.db.query_raw(
+            f"SELECT {_ANALYSIS_COLS}, x.embedding::text AS vec, "
+            "COALESCE(e.canonical_title, fi.title) AS title, "
+            "CASE WHEN x.subject_kind = 'feed_item' THEN fi.url "
+            "WHEN NOT $2::boolean OR c.settle_at <= to_timestamp($1::double precision / 1000) "
+            "THEN c.source_url END AS url, "
+            "(extract(epoch FROM COALESCE(e.publish_at, fi.published_at)) * 1000)::bigint "
+            "AS published_ms, "
+            "(extract(epoch FROM COALESCE(e.first_seen_at, fi.first_seen_at)) * 1000)::bigint "
+            "AS first_seen_ms, COALESCE(fi.lang, x.detected_language) AS lang, f.outlet, "
+            "e.id AS ev_id, e.event_type AS ev_type, e.category AS ev_category, "
+            "e.confidence AS ev_confidence, e.event_date::text AS ev_date "
+            "FROM analysis x "
+            "LEFT JOIN events e ON x.subject_kind = 'event' AND e.id = x.subject_id "
+            'LEFT JOIN "claim" c ON c.id = e.first_claim_id '
+            "LEFT JOIN feed_item fi ON x.subject_kind = 'feed_item' AND fi.id = x.subject_id "
+            "LEFT JOIN feed f ON f.id = fi.feed_id "
+            f"WHERE {' AND '.join(where)} "
+            "ORDER BY x.done_at, x.subject_kind, x.subject_id LIMIT $3", *args)
+        out = []
+        for r in rows:
+            a = _analysis_from(r)
+            d = {f: a.market.get(f) for f in MARKET_FIELDS}
+            d.update(subject_kind=a.subject_kind, subject_id=a.subject_id, done_ms=a.done_ms,
+                     confidence=a.confidence, summary=a.summary, sentiment=a.sentiment,
+                     sentiment_score=a.sentiment_score, country=a.country, region=a.region,
+                     analysis_version=a.analysis_version, model=a.model,
+                     transport=a.transport, mentioned_assets=a.market.get("mentioned_assets") or [],
+                     embedding=json.loads(r["vec"]) if r.get("vec") else None,
+                     title=r.get("title"), url=r.get("url"),
+                     published_ms=_int(r.get("published_ms")),
+                     first_seen_ms=_int(r.get("first_seen_ms")), lang=r.get("lang"),
+                     outlet=r.get("outlet"), event=None)
+            if a.subject_kind == "event" and r.get("ev_id") is not None:
+                d["event"] = {"id": int(r["ev_id"]), "event_type": r["ev_type"],
+                              "category": r["ev_category"], "confidence": r["ev_confidence"],
+                              "event_date": (str(r["ev_date"])[:10] if r.get("ev_date")
+                                             else None)}
+            out.append(d)
+        return out
+
+    async def add_source_feed(self, row):
+        rows = await self.db.query_raw(
+            "INSERT INTO feed (kind, url, handle, outlet, category, trust, lang, enabled) "
+            "VALUES ($1, $2, $3, $4, $5, $6, $7, $8) "
+            "ON CONFLICT (kind, (COALESCE(url, handle))) DO NOTHING RETURNING id",
+            row.kind, row.url, row.handle, row.outlet, row.category, row.trust, row.lang,
+            bool(row.enabled))
+        if not rows:
+            rows = await self.db.query_raw(
+                "SELECT id, kind, url, handle, outlet, category, trust, lang, enabled FROM feed "
+                "WHERE kind = $1 AND COALESCE(url, handle) = COALESCE($2, $3)",
+                row.kind, row.url, row.handle)
+            r = rows[0]
+            return SourceFeed(kind=r["kind"], outlet=r["outlet"], url=r["url"],
+                              handle=r["handle"], category=r["category"], trust=r["trust"],
+                              lang=r["lang"], enabled=bool(r["enabled"]), id=int(r["id"]))
+        return replace(row, id=int(rows[0]["id"]))
+
+    async def add_feed_items(self, items):
+        out = []
+        for it in items:
+            rows = await self.db.query_raw(
+                "INSERT INTO feed_item (feed_id, kind, url, url_norm, title, summary, text, "
+                "published_at, first_seen_at, lang, event_id, claim_id, extras) "
+                "VALUES ($1, $2, $3, $4, $5, $6, $7, to_timestamp($8::double precision / 1000), "
+                "COALESCE(to_timestamp($9::double precision / 1000), now()), $10, $11, "
+                "$12::bigint, $13::jsonb) ON CONFLICT (url_norm) DO NOTHING "
+                "RETURNING id, (extract(epoch FROM first_seen_at) * 1000)::bigint AS seen",
+                it.feed_id, it.kind, it.url, it.url_norm, it.title, it.summary, it.text,
+                it.published_ms, it.first_seen_ms, it.lang, it.event_id, it.claim_id,
+                json.dumps(it.extras or {}))
+            if rows:
+                out.append(replace(it, id=int(rows[0]["id"]), first_seen_ms=int(rows[0]["seen"]),
+                                   outlet=None, trust=None))
+        return out
+
+    async def get_feed_item(self, item_id):
+        rows = await self.db.query_raw(
+            "SELECT fi.id, fi.feed_id, fi.kind, fi.url, fi.url_norm, fi.title, fi.summary, "
+            "fi.text, (extract(epoch FROM fi.published_at) * 1000)::bigint AS published_ms, "
+            "(extract(epoch FROM fi.first_seen_at) * 1000)::bigint AS first_seen_ms, fi.lang, "
+            "fi.event_id, fi.claim_id, fi.extras, f.outlet, f.trust FROM feed_item fi "
+            "LEFT JOIN feed f ON f.id = fi.feed_id WHERE fi.id = $1::bigint", int(item_id))
+        if not rows:
+            return None
+        r = rows[0]
+        return FeedItem(kind=r["kind"], url=r["url"], url_norm=r["url_norm"],
+                        feed_id=r["feed_id"], title=r["title"], summary=r["summary"],
+                        text=r["text"], published_ms=_int(r["published_ms"]),
+                        first_seen_ms=_int(r["first_seen_ms"]), lang=r["lang"],
+                        event_id=r["event_id"], claim_id=_int(r["claim_id"]),
+                        extras=_json(r["extras"]), outlet=r["outlet"], trust=r["trust"],
+                        id=int(r["id"]))
+
+    async def feed_item_candidates(self, since_ms, until_ms, limit):
+        rows = await self.db.query_raw(
+            "SELECT fi.id FROM feed_item fi "
+            "WHERE fi.first_seen_at >= to_timestamp($1::double precision / 1000) "
+            "AND fi.first_seen_at <= to_timestamp($2::double precision / 1000) "
+            "AND NOT EXISTS (SELECT 1 FROM analysis x "
+            "WHERE x.subject_kind = 'feed_item' AND x.subject_id = fi.id) "
+            "ORDER BY fi.first_seen_at, fi.id LIMIT $3", since_ms, until_ms, int(limit))
+        return [int(r["id"]) for r in rows]
+
+    async def link_feed_item(self, item_id, claim_id, event_id):
+        await self.db.execute_raw(
+            "UPDATE feed_item SET claim_id = $2::bigint, event_id = $3 WHERE id = $1::bigint",
+            int(item_id), int(claim_id), event_id)
+
+    async def claims_at_urls(self, urls):
+        if not urls:
+            return []
+        rows = await self.db.claim.find_many(where={"sourceUrl": {"in": sorted(set(urls))}},
+                                             order={"id": "asc"})
+        return [_claim_from(m) for m in rows]
 
     async def read_only_json(self, sql, timeout_ms):
         async with self.db.tx(**_tx_limits(timeout_ms + 5_000)) as tx:
@@ -1383,7 +1545,8 @@ class PrismaStore:
             "SELECT e.id, e.canonical_title, e.category, e.event_type, e.confidence, e.stage, "
             "e.first_seen_at, x.country, x.sentiment_score, "
             f"e.embedding <=> {target} AS distance FROM events e "
-            "LEFT JOIN event_enrichment x ON x.event_id = e.id AND x.status = 'done' "
+            "LEFT JOIN analysis x ON x.subject_kind = 'event' AND x.subject_id = e.id "
+            "AND x.status = 'done' "
             "WHERE e.embedding IS NOT NULL AND e.confidence IN ('confirmed', 'reported') "
             "AND e.hold IS NULL AND e.publish_at <= to_timestamp($1 / 1000.0) "
             "AND e.id IS DISTINCT FROM $3 "
@@ -1396,16 +1559,6 @@ class PrismaStore:
                  "sentiment_score": r["sentiment_score"],
                  "distance": round(float(r["distance"]), 4)} for r in rows]
 
-    async def enrich_spend(self, day):
-        rows = await self.db.query_raw(
-            "SELECT usd FROM enrichment_spend WHERE day = $1::date", day.isoformat())
-        return float(rows[0]["usd"]) if rows else 0.0
-
-    async def add_enrich_spend(self, day, usd):
-        await self.db.execute_raw(
-            "INSERT INTO enrichment_spend (day, usd, calls) VALUES ($1::date, $2, 1) "
-            "ON CONFLICT (day) DO UPDATE SET usd = enrichment_spend.usd + EXCLUDED.usd, "
-            "calls = enrichment_spend.calls + 1", day.isoformat(), float(usd))
 
 
 _EVENT_UPDATE = {"confidence": "confidence", "first_claim_id": "first_claim_id",
@@ -1486,19 +1639,43 @@ def _event_from(r: dict) -> EventRecord:
         hold=r.get("hold"), storyline_id=r.get("storyline_id"), marked=r.get("marked"))
 
 
-_ENRICH_COLS = (
-    "x.event_id, x.status, x.backfill, x.attempts, "
-    "(extract(epoch FROM x.run_at) * 1000)::bigint AS run_ms, x.confidence, x.sentiment_score, "
-    "x.country, x.region, x.cost_usd, x.error, "
-    "(extract(epoch FROM x.done_at) * 1000)::bigint AS done_ms")
+_MARKET_JSON = ("assets", "candidates", "decisions")
+# The market columns written one to one (mentioned_assets is written from its list).
+_MARKET_SET = tuple(f for f in MARKET_FIELDS if f != "mentioned_assets")
+_MARKET_CASTS = {"overall_sentiment_score": "::double precision", "sector_id": "::int",
+                 "market_relevant": "::double precision", "is_sponsored": "::boolean",
+                 **{f: "::jsonb" for f in _MARKET_JSON}}
+_ANALYSIS_COLS = (
+    "x.subject_kind, x.subject_id, x.status, x.backfill, x.attempts, "
+    "(extract(epoch FROM x.run_at) * 1000)::bigint AS run_ms, x.confidence, x.summary, "
+    "x.sentiment, x.sentiment_score, x.country, x.region, x.cost_usd, x.error, "
+    "(extract(epoch FROM x.done_at) * 1000)::bigint AS done_ms, x.analysis_version, x.model, "
+    "x.transport, " + ", ".join(f"x.{f}" for f in MARKET_FIELDS))
 
 
-def _enrich_from(r: dict) -> EnrichRow:
-    return EnrichRow(
-        event_id=int(r["event_id"]), status=r["status"], backfill=bool(r["backfill"]),
-        attempts=int(r["attempts"]), run_ms=int(r["run_ms"]), confidence=r.get("confidence"),
-        summary=r.get("summary"), sentiment=r.get("sentiment"),
+def _int(v) -> Optional[int]:
+    return int(v) if v is not None else None
+
+
+def _vector(values) -> Optional[str]:
+    return None if values is None else "[" + ",".join(repr(float(v)) for v in values) + "]"
+
+
+def _analysis_from(r: dict) -> AnalysisRow:
+    market = {}
+    if r.get("market_relevant") is not None or r.get("detected_language") is not None:
+        for f in MARKET_FIELDS:
+            v = r.get(f)
+            if f in _MARKET_JSON and isinstance(v, str):
+                v = json.loads(v)
+            market[f] = v
+        market["mentioned_assets"] = list(market.get("mentioned_assets") or ())
+    return AnalysisRow(
+        subject_kind=r["subject_kind"], subject_id=int(r["subject_id"]), status=r["status"],
+        backfill=bool(r["backfill"]), attempts=int(r["attempts"]), run_ms=int(r["run_ms"]),
+        confidence=r.get("confidence"), summary=r.get("summary"), sentiment=r.get("sentiment"),
         sentiment_score=r.get("sentiment_score"), country=r.get("country"),
-        region=r.get("region"), cost_usd=float(r.get("cost_usd") or 0.0),
-        error=r.get("error"),
-        done_ms=int(r["done_ms"]) if r.get("done_ms") is not None else None)
+        region=r.get("region"), cost_usd=float(r.get("cost_usd") or 0.0), error=r.get("error"),
+        done_ms=_int(r.get("done_ms")), market=market,
+        analysis_version=r.get("analysis_version"), model=r.get("model"),
+        transport=r.get("transport"))

@@ -15,9 +15,10 @@ from typing import Dict, List, Optional, Tuple
 from app.services.entities import EntityRecord, refreshes
 from app.services.store.rows import (
     BEHIND, CHECKED, DECIDED, INTAKE_REJECTS, PASSED, PRIZE_ROUTES, QUALITY_PAID, SCOOP_MISSES, WON, AccuracyCheckRow, AnswerKeyRow,
-    ClaimHead, ClaimRow, DuplicateClaim, DuplicateEvent, EnrichRow, EventFactRow, EventQuery, EventRecord, FeedRow,
+    ClaimHead, ClaimRow, DuplicateClaim, DuplicateEvent, EventFactRow, EventQuery, EventRecord, FeedRow,
     HotkeyStats, Job, JudgeItemRow, JudgePostRow, LedgerRow, MinerAccuracyRow, MinerStats, OwnerRow, PageRuleRow,
     ReverifyRow, ScoopCandidateRow, SourceEventRow, SourceFetchRow, SourceRow, SourceTrustRow, TrustLogRow,
+    EVENT, FEED_ITEM, MARKET_FIELDS, AnalysisRow, FeedItem, SourceFeed,
 )
 
 
@@ -121,10 +122,14 @@ class MemoryStore:
     entity_rows: Dict[str, EntityRecord] = field(default_factory=dict)
     candidate_rows: Dict[int, ScoopCandidateRow] = field(default_factory=dict)
     receipt_rows: List[dict] = field(default_factory=list)
-    enrich_rows: Dict[int, EnrichRow] = field(default_factory=dict)
-    enrich_locked: Dict[int, int] = field(default_factory=dict)
+    analysis_rows: Dict[Tuple[str, int], AnalysisRow] = field(default_factory=dict)
+    analysis_locked: Dict[Tuple[str, int], int] = field(default_factory=dict)
+    analysis_vectors: Dict[Tuple[str, int], list] = field(default_factory=dict)
+    # Event id -> the embedding on the event.
     embeddings: Dict[int, list] = field(default_factory=dict)
     spend_rows: Dict[object, float] = field(default_factory=dict)
+    source_feeds: Dict[int, SourceFeed] = field(default_factory=dict)
+    feed_items: Dict[int, FeedItem] = field(default_factory=dict)
     _ids: itertools.count = field(default_factory=lambda: itertools.count(1))
     _locked: Dict[int, int] = field(default_factory=dict)
     # Claim id -> when it last changed, in ms.
@@ -937,7 +942,8 @@ class MemoryStore:
         out = []
         for e in sorted(self.events.values(), key=lambda e: (e.publish_ms or 0, e.id)):
             scoop_like = e.confidence == "unverified" and e.first_claim_id is None
-            if (e.id in self.enrich_rows or not (e.confidence in confidences or scoop_like)
+            if ((EVENT, e.id) in self.analysis_rows
+                    or not (e.confidence in confidences or scoop_like)
                     or e.hold is not None or e.publish_ms is None
                     or not since_ms <= e.publish_ms <= until_ms):
                 continue
@@ -952,65 +958,154 @@ class MemoryStore:
                 break
         return out
 
-    async def add_enrichments(self, event_ids, run_ms, backfill=False, status="pending"):
+    async def add_analyses(self, kind, ids, run_ms, backfill=False, status="pending",
+                           error=None):
         added = 0
-        for i in event_ids:
-            if i not in self.enrich_rows:
-                self.enrich_rows[i] = EnrichRow(event_id=i, run_ms=run_ms, backfill=backfill,
-                                                status=status)
+        for i in ids:
+            if (kind, i) not in self.analysis_rows:
+                self.analysis_rows[(kind, i)] = AnalysisRow(
+                    subject_kind=kind, subject_id=i, run_ms=run_ms, backfill=backfill,
+                    status=status, error=error)
                 added += 1
         return added
 
-    async def reopen_enrichments(self, confidences, run_ms):
+    async def reopen_analyses(self, confidences, run_ms):
         n = 0
-        for i, r in list(self.enrich_rows.items()):
-            e = self.events.get(i)
+        for key, r in list(self.analysis_rows.items()):
+            e = self.events.get(r.subject_id) if r.subject_kind == EVENT else None
             if (r.status == "skipped" and e is not None and e.confidence in confidences
                     and e.hold is None):
-                self.enrich_rows[i] = replace(r, status="pending", run_ms=run_ms)
+                self.analysis_rows[key] = replace(r, status="pending", run_ms=run_ms)
                 n += 1
         return n
 
-    async def take_enrichments(self, limit, lease_ms, now_ms, backfill):
-        due = [r for r in self.enrich_rows.values()
-               if r.run_ms <= now_ms and (backfill or not r.backfill)
+    async def take_analyses(self, kind, limit, lease_ms, now_ms, backfill):
+        due = [r for k, r in self.analysis_rows.items()
+               if r.subject_kind == kind and r.run_ms <= now_ms and (backfill or not r.backfill)
                and (r.status == "pending" or (r.status == "running" and
-                                              self.enrich_locked.get(r.event_id, 0)
+                                              self.analysis_locked.get(k, 0)
                                               < now_ms - lease_ms))]
         taken = []
-        for r in sorted(due, key=lambda r: (r.backfill, r.run_ms, r.event_id))[:limit]:
+        for r in sorted(due, key=lambda r: (r.backfill, r.run_ms, r.subject_id))[:limit]:
             r = replace(r, status="running", attempts=r.attempts + 1)
-            self.enrich_rows[r.event_id] = r
-            self.enrich_locked[r.event_id] = now_ms
+            self.analysis_rows[(kind, r.subject_id)] = r
+            self.analysis_locked[(kind, r.subject_id)] = now_ms
             taken.append(replace(r))
         return taken
 
-    async def finish_enrichment(self, row, embedding=None):
-        cur = self.enrich_rows.get(row.event_id)
+    async def finish_analysis(self, row, embedding=None):
+        key = (row.subject_kind, row.subject_id)
+        cur = self.analysis_rows.get(key)
         if cur is None or cur.status != "running" or cur.attempts != row.attempts:
             return False
-        self.enrich_rows[row.event_id] = replace(row)
+        self.analysis_rows[key] = replace(row, market=copy.deepcopy(row.market))
         if embedding is not None:
-            self.embeddings[row.event_id] = list(embedding)
+            self.analysis_vectors[key] = list(embedding)
+            if row.subject_kind == EVENT:
+                self.embeddings[row.subject_id] = list(embedding)
         return True
 
-    async def defer_enrichment(self, event_id, attempts, run_ms, error, count=True):
-        cur = self.enrich_rows.get(event_id)
+    async def defer_analysis(self, kind, subject_id, attempts, run_ms, error, count=True):
+        cur = self.analysis_rows.get((kind, subject_id))
         if cur is None or cur.status != "running" or cur.attempts != attempts:
             return False
-        self.enrich_rows[event_id] = replace(cur, status="pending", run_ms=run_ms, error=error,
-                                             attempts=attempts if count else attempts - 1)
+        self.analysis_rows[(kind, subject_id)] = replace(
+            cur, status="pending", run_ms=run_ms, error=error,
+            attempts=attempts if count else attempts - 1)
         return True
 
-    async def get_enrichment(self, event_id):
-        r = self.enrich_rows.get(event_id)
-        return replace(r) if r else None
+    async def get_analysis(self, kind, subject_id):
+        r = self.analysis_rows.get((kind, subject_id))
+        return replace(r, market=copy.deepcopy(r.market)) if r else None
 
-    async def enrich_spend(self, day):
-        return self.spend_rows.get(day, 0.0)
+    async def analysis_spend(self, day, scope):
+        return self.spend_rows.get((day, scope), 0.0)
 
-    async def add_enrich_spend(self, day, usd):
-        self.spend_rows[day] = self.spend_rows.get(day, 0.0) + usd
+    async def add_analysis_spend(self, day, scope, usd):
+        self.spend_rows[(day, scope)] = self.spend_rows.get((day, scope), 0.0) + usd
+
+    async def analysis_page(self, kind, after, limit, now_ms, settled_only=True):
+        rows = sorted((r for r in self.analysis_rows.values()
+                       if r.status == "done" and r.done_ms is not None
+                       and kind in (None, r.subject_kind)
+                       and (after is None or (r.done_ms, r.subject_kind, r.subject_id) > after)),
+                      key=lambda r: (r.done_ms, r.subject_kind, r.subject_id))
+        out = []
+        for r in rows[:limit]:
+            d = {**{f: None for f in MARKET_FIELDS}, **copy.deepcopy(r.market)}
+            d.update(subject_kind=r.subject_kind, subject_id=r.subject_id, done_ms=r.done_ms,
+                     confidence=r.confidence, summary=r.summary, sentiment=r.sentiment,
+                     sentiment_score=r.sentiment_score, country=r.country, region=r.region,
+                     analysis_version=r.analysis_version, model=r.model, transport=r.transport,
+                     embedding=self.analysis_vectors.get((r.subject_kind, r.subject_id)),
+                     mentioned_assets=list(r.market.get("mentioned_assets") or ()),
+                     url=None, title=None, published_ms=None, first_seen_ms=None,
+                     lang=r.market.get("detected_language"), outlet=None, event=None)
+            if r.subject_kind == EVENT:
+                e = self.events.get(r.subject_id)
+                if e is not None:
+                    c = self.claims.get(e.first_claim_id) if e.first_claim_id else None
+                    shown = c is not None and (not settled_only or (
+                        c.settle_ms is not None and c.settle_ms <= now_ms))
+                    d.update(title=e.headline, published_ms=e.publish_ms,
+                             first_seen_ms=e.first_seen_ms, url=c.source_url if shown else None,
+                             event={"id": e.id, "event_type": e.event_type,
+                                    "category": e.category, "confidence": e.confidence,
+                                    "event_date": e.event_date.isoformat()})
+            else:
+                it = self.feed_items.get(r.subject_id)
+                if it is not None:
+                    f = self.source_feeds.get(it.feed_id) if it.feed_id else None
+                    d.update(title=it.title, url=it.url, published_ms=it.published_ms,
+                             first_seen_ms=it.first_seen_ms, lang=it.lang or d["lang"],
+                             outlet=f.outlet if f else None)
+            out.append(d)
+        return out
+
+    async def add_source_feed(self, row):
+        for f in self.source_feeds.values():
+            if f.kind == row.kind and (f.url or f.handle) == (row.url or row.handle):
+                return replace(f)
+        row = replace(row, id=max(self.source_feeds, default=0) + 1)
+        self.source_feeds[row.id] = row
+        return replace(row)
+
+    async def add_feed_items(self, items):
+        seen = {it.url_norm for it in self.feed_items.values()}
+        out = []
+        for it in items:
+            if it.url_norm in seen:
+                continue
+            seen.add(it.url_norm)
+            row = replace(it, id=max(self.feed_items, default=0) + 1,
+                          first_seen_ms=it.first_seen_ms or int(time.time() * 1000),
+                          extras=copy.deepcopy(it.extras), outlet=None, trust=None)
+            self.feed_items[row.id] = row
+            out.append(replace(row))
+        return out
+
+    async def get_feed_item(self, item_id):
+        it = self.feed_items.get(item_id)
+        if it is None:
+            return None
+        f = self.source_feeds.get(it.feed_id) if it.feed_id else None
+        return replace(it, extras=copy.deepcopy(it.extras), outlet=f.outlet if f else None,
+                       trust=f.trust if f else None)
+
+    async def feed_item_candidates(self, since_ms, until_ms, limit):
+        return [it.id for it in sorted(self.feed_items.values(),
+                                       key=lambda it: (it.first_seen_ms or 0, it.id))
+                if (FEED_ITEM, it.id) not in self.analysis_rows
+                and since_ms <= (it.first_seen_ms or 0) <= until_ms][:limit]
+
+    async def link_feed_item(self, item_id, claim_id, event_id):
+        it = self.feed_items.get(item_id)
+        if it is not None:
+            self.feed_items[item_id] = replace(it, claim_id=claim_id, event_id=event_id)
+
+    async def claims_at_urls(self, urls):
+        want = set(urls)
+        return [replace(c) for _, c in sorted(self.claims.items()) if c.source_url in want]
 
     async def read_only_json(self, sql, timeout_ms):
         raise NotImplementedError("SQL needs Postgres")
