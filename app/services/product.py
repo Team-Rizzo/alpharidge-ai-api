@@ -19,7 +19,7 @@ from app.config import EVENT_LANE
 from app.services import ledger, trust
 from app.services.entities import LINKED, EntityIndex, EntityRecord, id_key, normalize_name
 from app.services.store import (
-    EVENT, PRIZE_ROUTES, WON, AnalysisRow, ClaimRow, EventFactRow, EventRecord, FeedRow, SourceFetchRow,
+    PRIZE_ROUTES, WON, AnalysisRow, ClaimRow, EventFactRow, EventRecord, FeedRow, SourceFetchRow,
     SourceRow, Store,
 )
 from app.utils.clock import iso

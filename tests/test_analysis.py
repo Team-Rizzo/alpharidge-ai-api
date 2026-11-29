@@ -60,6 +60,7 @@ class Fake:
         self.sent = []
         self.cost = {"completions": 0.002, "embeddings": 0.0000001}
         self.answers = {}
+        self.drop = ()
         self.fail = {}
 
     def handler(self, request: httpx.Request) -> httpx.Response:
@@ -79,6 +80,11 @@ class Fake:
             schema = body["response_format"]["json_schema"]["schema"]
             out["answers"] = {**_answers(schema["properties"]["answers"]["properties"]),
                               **self.answers}
+            for k in self.drop:
+                if k == "*":
+                    del out["answers"]
+                else:
+                    out["answers"].pop(k)
         return httpx.Response(200, json={"choices": [{"message": {
             "content": json.dumps(out)}, "finish_reason": "stop"}], "usage": usage})
 
@@ -138,7 +144,7 @@ async def _item(store, title="Zorquix Systems buys a rival", text=EN,
                                                   url="https://wire.example/rss", trust=0.9))
     (it,) = await store.add_feed_items([FeedItem(
         kind="rss", url=url, url_norm=url_norm(url), feed_id=feed.id, title=title, text=text,
-        published_ms=T0 - 7_200_000, first_seen_ms=T0 - 60_000)])
+        published_ms=T0 - 7_200_000, first_seen_ms=T0 - 1_800_000)])
     return it
 
 
@@ -380,12 +386,15 @@ async def test_a_cut_off_market_answer_still_counts_its_cost(on, monkeypatch):
 # GET /analysis
 
 KEY = "analysis-test-key"
+PW_KEY = "priorwire-test-key"
 
 
 @pytest.fixture
 def api(monkeypatch):
-    monkeypatch.setattr(config, "PRIORWIRE_KEYS",
+    monkeypatch.setattr(config, "ANALYSIS_KEYS",
                         {hashlib.sha256(KEY.encode()).hexdigest(): "bridge"})
+    monkeypatch.setattr(config, "PRIORWIRE_KEYS",
+                        {hashlib.sha256(PW_KEY.encode()).hexdigest(): "pw"})
     monkeypatch.setattr(rate_limit, "_limits", {})
     store = MemoryStore()
     app = api_main.create_app()
@@ -473,7 +482,7 @@ def test_the_snapshot_marks_tiers_and_carries_market_analysis_and_context():
     assert "'tier', 'verified'" in sql and "'tier', 'feed'" in sql
     assert "'context', (select coalesce(json_agg(" in sql
     assert "'analysis', case when x.market_relevant is not null then json_build_object(" in sql
-    assert "'assets', x.assets" in sql and "'decisions'" not in sql
+    assert "'assets', x.assets" in sql and "'decisions', x." not in sql
     assert ("fi.first_seen_at > now() - interval '7 days' and fi.first_seen_at <= now() "
             "and fi.event_id is null") in sql
     free = priorwire.query(30)
@@ -504,3 +513,130 @@ def test_no_pay_or_scoring_module_reads_feeds_or_analysis():
         with open(p) as f:
             hits += [(os.path.relpath(p, ROOT), m.group(0)) for m in _READS.finditer(f.read())]
     assert hits == []
+
+
+# Review follow-ups
+
+async def _done(store, kind, sid, done_ms):
+    await store.add_analyses(kind, [sid], 0)
+    (row,) = [r for r in await store.take_analyses(kind, 50, 1000, done_ms, False)
+              if r.subject_id == sid]
+    from app.services.store import AnalysisRow
+    await store.finish_analysis(AnalysisRow(**{**row.__dict__, "status": "done",
+                                               "summary": "s", "done_ms": done_ms}))
+
+
+async def test_the_cursor_takes_rows_sharing_a_save_time_and_rows_saved_late():
+    from app.routers.analysis import cursor_of
+    from app.services.store.rows import DONE_LAG_MS
+    store = MemoryStore()
+    items = [await _item(store, url=f"https://wire.example/{i}") for i in range(4)]
+    a, b, c, d = (it.id for it in items)
+    await _done(store, FEED_ITEM, a, T0)
+    await _done(store, FEED_ITEM, b, T0)
+    await _done(store, FEED_ITEM, c, T0 + 60_000)
+    seen, after = [], None
+    now = T0 + 60_000 + 1000
+    assert await store.analysis_page(None, after, 1, now) == []
+    await _done(store, FEED_ITEM, d, T0 + 30_000)
+    now = T0 + 60_000 + DONE_LAG_MS + 1
+    while True:
+        page = await store.analysis_page(None, after, 1, now)
+        if not page:
+            break
+        seen.append(page[0]["subject_id"])
+        after = (page[0]["done_ms"], page[0]["subject_kind"], page[0]["subject_id"])
+        assert cursor_of(page[0]).startswith(str(page[0]["done_ms"]))
+    assert seen == [a, b, d, c]
+
+
+async def test_an_unpublished_or_held_event_is_not_listed(on):
+    store = MemoryStore()
+    ev = await _event(store)
+    await _run(store, on)
+    now = T0 + 3_600_000
+    assert [r["subject_id"] for r in await store.analysis_page(EVENT, None, 10, now)] == [ev.id]
+    await store.update_event(ev.id, hold="person")
+    assert await store.analysis_page(EVENT, None, 10, now) == []
+    await store.update_event(ev.id, hold=None, publish_ms=now + 1)
+    assert await store.analysis_page(EVENT, None, 10, now) == []
+
+
+@pytest.mark.parametrize("drop,market_path", [
+    (("*",), False), (("junk", "promotional", "a0_about"), False), (("junk", "promotional"), True)])
+async def test_missing_answers_keep_the_basic_fields(on, drop, market_path):
+    store = MemoryStore()
+    ev = await _event(store)
+    on.drop = drop
+    await _run(store, on)
+    row = await store.get_analysis(EVENT, ev.id)
+    assert row.status == "done" and row.summary == "Zorquix agreed a deal."
+    assert (row.analysis_version, bool(row.market)) == (
+        ("market:test-1:p1", True) if market_path else ("basic", False))
+    if market_path:
+        assert row.market["decisions"]["junk"] == 0.5
+
+
+@pytest.mark.parametrize("bad", [{"question": "[{name}] {nope}"}, {"state": "{title"},
+                                 {"kinds": "noul"}, {"system": 3}])
+def test_a_prompt_that_does_not_render_is_malformed(tmp_path, bad):
+    for name in os.listdir(FIXTURES):
+        (tmp_path / name).write_text(open(os.path.join(FIXTURES, name)).read())
+    prompt = json.load(open(os.path.join(FIXTURES, "market_prompt.json")))
+    (tmp_path / "market_prompt.json").write_text(json.dumps({**prompt, **bad}))
+    with pytest.raises(market.Malformed):
+        market.load(str(tmp_path))
+
+
+async def test_analysis_and_priorwire_keys_are_apart(api):
+    client, _ = api
+    assert client.get("/analysis", headers=auth(PW_KEY)).status_code == 401
+    assert client.get("/priorwire/similar?event_id=1", headers=auth(KEY)).status_code == 401
+    assert client.get("/analysis", headers=auth(KEY)).status_code == 200
+
+
+async def test_a_claim_that_comes_later_relinks_its_feed_item(on):
+    from app.services import feeds
+    store = MemoryStore()
+    it = await _item(store)
+    await _run(store, on)
+    assert (await store.get_analysis(FEED_ITEM, it.id)).status == "done"
+    assert await feeds.relink(store, T0) == 0
+    ev = await _event(store)
+    await store.update_claim(ev.first_claim_id, "verified", source_url="https://wire.example/zq/")
+    assert await feeds.relink(store, T0) == 1
+    got = await store.get_feed_item(it.id)
+    assert (got.claim_id, got.event_id) == (ev.first_claim_id, ev.id)
+    assert await feeds.relink(store, T0) == 0
+    assert await feeds.relink(store, T0 + 8 * 86_400_000) == 0
+
+
+def test_snapshot_context_is_capped_relevant_and_not_a_claimed_page():
+    sql = priorwire.query()
+    ctx = sql[sql.index("ctx as ("):sql.index("tot as (")]
+    assert "limit 5000" in ctx and "x.market_relevant >= 0.5" in ctx
+    assert ("c.source_url = any(array[fi.url, fi.url_norm,\n          "
+            "regexp_replace(fi.url_norm, '(\\?|$)', '/\\1')]) and c.event_id in "
+            "(select id from ev)") in ctx
+    assert "json_agg(a - 'decisions' - 'evidence')" in ctx
+    assert "a - 'decisions'" not in sql.replace(ctx, "")
+
+
+async def test_a_feed_item_waits_for_its_text_to_land(on):
+    store = MemoryStore()
+    it = await _item(store)
+    fresh = T0 - 1_800_000 + enrich.FEED_SETTLE_S * 1000 - 1
+    assert await enrich.discover_feed(store, fresh) == 0
+    assert await enrich.discover_feed(store, fresh + 1) == 1
+    assert (await store.get_analysis(FEED_ITEM, it.id)).status == "pending"
+
+
+@pytest.mark.parametrize("feed_lang,text,summary,want", [
+    ("es", EN, None, "es"), ("en-GB", "Texto en español para la prueba del idioma.", None, "en"),
+    (None, None, "The company said on Monday that it would buy a rival for two billion.", "en"),
+    (None, "La empresa anunció el lunes la compra de un rival por dos mil millones de dólares.",
+     "The company said on Monday that it would buy a rival.", "es")])
+def test_language_takes_the_feed_then_the_text(feed_lang, text, summary, want):
+    item = FeedItem(kind="rss", url="u", url_norm="u", title="Zorquix Systems buys a rival",
+                    text=text, summary=summary, feed_lang=feed_lang)
+    assert enrich.language(item) == want

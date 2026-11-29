@@ -27,6 +27,10 @@ MARKET = ("market_sentiment", "overall_sentiment_score", "sector_symbol", "secto
           "market_relevant", "is_sponsored", "credibility_flag", "staleness_flag",
           "mentioned_assets", "assets")
 _MARKET_SQL = "json_build_object(" + ", ".join(f"'{f}', x.{f}" for f in MARKET) + ")"
+# Context items carry their assets without the per-asset answers and evidence.
+_CONTEXT_SQL = _MARKET_SQL.replace(
+    "'assets', x.assets", "'assets', (select json_agg(a - 'decisions' - 'evidence') "
+    "from jsonb_array_elements(x.assets) a)")
 
 _cache: Dict[str, Tuple[float, bytes]] = {}
 _locks: Dict[str, asyncio.Lock] = {}
@@ -37,7 +41,8 @@ def query(shift_days: int = 0, sources: Optional[str] = None) -> str:
     shown = SHOWN.get(sources or config.PRIORWIRE_SOURCES)
     if shown is None:
         raise ValueError(f"PRIORWIRE_SOURCES must be one of {sorted(SHOWN)}")
-    sql = SQL.replace("{shown}", shown).replace("{market}", _MARKET_SQL)
+    sql = (SQL.replace("{shown}", shown).replace("{market_context}", _CONTEXT_SQL)
+           .replace("{market}", _MARKET_SQL))
     if shift_days:
         sql = sql.replace("now()", f"(now() - interval '{int(shift_days)} days')")
     return sql

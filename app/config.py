@@ -279,11 +279,14 @@ PRODUCT_API_KEYS: set[str] = {hashlib.sha256(k.encode()).hexdigest()
                               for k in _csv("PRODUCT_API_KEYS")}
 
 
-# PriorWire's server keys (/priorwire/snapshot and /similar, and /analysis), one per consumer,
-# as "name:sha256hex" so the keys themselves never sit in the environment. Removing an entry
-# and restarting revokes it.
+# PriorWire's server keys (/priorwire/snapshot and /similar), one per consumer, as
+# "name:sha256hex" so the keys themselves never sit in the environment. Removing an entry and
+# restarting revokes it.
 PRIORWIRE_KEYS: dict[str, str] = {h.strip().lower(): n.strip() for n, _, h in
                                   (e.partition(":") for e in _csv("PRIORWIRE_KEYS")) if n and h}
+# The server keys for /analysis, in the same form; PriorWire's keys are not taken there.
+ANALYSIS_KEYS: dict[str, str] = {h.strip().lower(): n.strip() for n, _, h in
+                                 (e.partition(":") for e in _csv("ANALYSIS_KEYS")) if n and h}
 # When a report's link and quote reach PriorWire: "settle" (once its claim settles, as on the
 # product API) or "now".
 PRIORWIRE_SOURCES = _el("PRIORWIRE_SOURCES", "settle", str)

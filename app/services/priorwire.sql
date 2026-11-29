@@ -1,7 +1,7 @@
 -- PriorWire snapshot, read only, one JSON object. Events: every published event of the last 7 days
 -- with at least one attributed source (at most 60,000), tier "verified", with its market analysis
--- if any. Context: analysed feed items first seen in the window that are no claim's page (at most
--- 20,000), tier "feed". A report's link and quote are left out until its claim settles
+-- if any. Context: market-relevant analysed feed items first seen in the window whose page is no
+-- claim's on an event here (at most 5,000, newest first), tier "feed". A report's link and quote are left out until its claim settles
 -- (app/services/priorwire.py). What the window leaves out is counted in gaps.filtered7.
 with ev as (
   select e.* from events e
@@ -44,12 +44,16 @@ srcs as (
 ),
 ctx as (
   select fi.url, fi.title, f.outlet, fi.published_at, fi.first_seen_at, x.sentiment, x.sentiment_score,
-    case when x.market_relevant is not null then {market} end analysis
+    {market_context} analysis
   from feed_item fi join analysis x on x.subject_kind = 'feed_item' and x.subject_id = fi.id and x.status = 'done'
   left join feed f on f.id = fi.feed_id
   where fi.first_seen_at > now() - interval '7 days' and fi.first_seen_at <= now() and fi.event_id is null
+    and x.market_relevant >= 0.5
+    -- the page as a claim may have spelled it (app/services/feeds.py url_forms)
+    and not exists (select 1 from claim c where c.source_url = any(array[fi.url, fi.url_norm,
+          regexp_replace(fi.url_norm, '(\?|$)', '/\1')]) and c.event_id in (select id from ev))
   order by fi.first_seen_at desc
-  limit 20000
+  limit 5000
 ),
 tot as (select count(*) n from events),
 lead as (

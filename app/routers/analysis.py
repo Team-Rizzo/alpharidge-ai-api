@@ -1,5 +1,5 @@
-"""GET /analysis: done analyses of published events and feed items, oldest first, for server
-keys only (PRIORWIRE_KEYS, its own rate bucket).
+"""GET /analysis: done analyses of published events and feed items, oldest first, for its own
+server keys only (ANALYSIS_KEYS; PriorWire's keys are not taken here), with its own rate bucket.
 
 Query: since (a cursor from a previous page's "next"; absent from the start), kind (event or
 feed_item; absent for both), limit (default 200, at most 500). A cursor is
@@ -105,7 +105,7 @@ def item(d: dict) -> dict:
 
 @router.get("/analysis")
 async def analysis(since: Optional[str] = None, kind: Optional[str] = None, limit: int = LIMIT,
-                   who: str = Depends(keyed("analysis")), store: Store = Depends(get_store)):
+                   who: str = Depends(keyed("analysis", "ANALYSIS_KEYS")), store: Store = Depends(get_store)):
     if kind not in (None, EVENT, FEED_ITEM):
         raise HTTPException(status_code=400, detail="bad_kind")
     after = None

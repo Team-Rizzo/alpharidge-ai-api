@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import List, Optional
+from typing import List, Optional, Sequence
 from urllib.parse import unquote_plus, urlsplit
 
 from app.services.store import ClaimRow, FeedItem, Store
@@ -55,9 +55,33 @@ def url_forms(url: str) -> List[str]:
     return sorted(u for u in out if u)
 
 
+def _first(item: FeedItem, claims: Sequence[ClaimRow]) -> Optional[ClaimRow]:
+    found = [c for c in claims if url_norm(c.source_url) == item.url_norm]
+    return min(found, key=lambda c: (c.event_id is None, c.id), default=None)
+
+
 async def claim_of(store: Store, item: FeedItem) -> Optional[ClaimRow]:
     """The first claim on the item's page, if any: an exact source_url lookup over its
     spellings, kept only where the claim's URL normalises to the item's."""
-    found = [c for c in await store.claims_at_urls(url_forms(item.url))
-             if url_norm(c.source_url) == item.url_norm]
-    return min(found, key=lambda c: (c.event_id is None, c.id), default=None)
+    return _first(item, await store.claims_at_urls(url_forms(item.url)))
+
+
+RELINK_DAYS = 7
+RELINK_BATCH = 1000
+
+
+async def relink(store: Store, now_ms: int) -> int:
+    """Link the feed items of the last RELINK_DAYS that have no event to a claim on their
+    page that came since; returns how many changed."""
+    since, after, n = now_ms - RELINK_DAYS * 86_400_000, 0, 0
+    while True:
+        items = await store.unlinked_feed_items(since, after, RELINK_BATCH)
+        if not items:
+            return n
+        after = items[-1].id
+        claims = await store.claims_at_urls(sorted({u for it in items for u in url_forms(it.url)}))
+        for it in items:
+            c = _first(it, claims)
+            if c is not None and (c.id, c.event_id) != (it.claim_id, it.event_id):
+                await store.link_feed_item(it.id, c.id, c.event_id)
+                n += 1

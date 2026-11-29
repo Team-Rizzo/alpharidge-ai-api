@@ -23,14 +23,14 @@ logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/priorwire", tags=["priorwire"])
 
 
-def keyed(bucket: str):
-    """A dependency giving the consumer a server key belongs to: 401 for any other caller,
-    429 once that key is past the bucket's rate."""
+def keyed(bucket: str, keys: str = "PRIORWIRE_KEYS"):
+    """A dependency giving the consumer a server key in config.<keys> belongs to: 401 for any
+    other caller, 429 once that key is past the bucket's rate."""
     def consumer(request: Request) -> str:
         auth = request.headers.get("Authorization", "")
         key = auth[7:].strip() if auth[:7].lower() == "bearer " else ""
         digest = hashlib.sha256(key.encode()).hexdigest() if key else ""
-        name = next((n for h, n in config.PRIORWIRE_KEYS.items()
+        name = next((n for h, n in getattr(config, keys).items()
                      if digest and hmac.compare_digest(h, digest)), None)
         if name is None:
             raise HTTPException(status_code=401, detail="invalid_key")

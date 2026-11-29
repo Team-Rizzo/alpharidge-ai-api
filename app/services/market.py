@@ -27,7 +27,7 @@ from pathlib import Path
 from typing import Dict, List, Optional, Sequence
 
 from app import config
-from app.services.tickers import Candidate, Finder
+from app.services.tickers import Asset, Candidate, Finder
 
 logger = logging.getLogger(__name__)
 
@@ -45,6 +45,8 @@ NOT_THIS_DROP_AT = 0.5
 DIRECTION_BAND = 0.2
 # An asset's share of the text: P(primary) + P(material) + PASSING_WEIGHT * P(passing).
 PASSING_WEIGHT = 0.25
+# More missing answers than this and the market fields are not built.
+MISSING_MAX = 2
 # Found more than this long after it was published: recycled_content.
 STALE_S = 3 * 86400
 
@@ -152,10 +154,19 @@ def load(folder: str, profiles: Sequence[tuple] = ()) -> MarketData:
         raise Malformed(f"ticker_rules.json: {e}") from None
     sectors = {str(s.get("symbol")): int(s["id"]) for s in _items(_read(path, "sectors.json"))
                if isinstance(s, dict) and s.get("symbol") and isinstance(s.get("id"), int)}
-    return MarketData(version=f"market:{book['version']}:{prompt['version']}",
+    data = MarketData(version=f"market:{book['version']}:{prompt['version']}",
                       article=book["article"], asset=book["asset"], prompt=prompt,
                       finder=finder, sector_ids=sectors, lists=lists, too_common=common,
                       exchanges=exchanges, profiles=len(profiles))
+    try:
+        qs = questions_for(data, [Candidate(Asset("TEST", "Test asset", "equity", None, None))])
+        message(data, state(data, "Title", None, "Body"), qs)
+        json.dumps(response_format(data, qs))
+        if not isinstance(prompt["system"], str):
+            raise TypeError("system")
+    except Exception as e:
+        raise Malformed(f"questions or prompt do not render ({type(e).__name__})") from None
+    return data
 
 
 _loaded: Dict[str, Optional[MarketData]] = {}
@@ -303,6 +314,15 @@ def response_format(data: MarketData, qs: Dict[str, Question]) -> dict:
             "required": list(props)}}}
 
 
+def missing(raw, qs: Dict[str, Question]) -> int:
+    """How many questions have no answer of their type."""
+    raw = raw if isinstance(raw, dict) else {}
+    return sum(1 for name, q in qs.items()
+               if not (isinstance(raw.get(name), dict) if q.type == "choice" else
+                       isinstance(raw.get(name), (int, float))
+                       and not isinstance(raw.get(name), bool)))
+
+
 def normalise(raw, qs: Dict[str, Question]) -> dict:
     """Every question's answer: a probability in [0, 1] (0.5 when missing), or a distribution
     over its options summing to 1 (uniform when missing)."""
@@ -410,6 +430,6 @@ def detect_language(title: Optional[str], body: Optional[str]) -> str:
     try:
         from langdetect import DetectorFactory, detect
         DetectorFactory.seed = 0
-        return detect(f"{title or ''}. {(body or '')[:2000]}")
+        return detect(". ".join(t for t in (title, (body or "")[:2000]) if t))
     except Exception:
         return "unknown"

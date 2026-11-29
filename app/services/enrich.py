@@ -40,6 +40,8 @@ EMBED_DIM = 384
 LEASE_MS = 180_000
 DISCOVER_S = 60
 DISCOVER_LIMIT = 500
+FEED_SETTLE_S = 900
+RELINK_S = 600
 SUMMARY_MAX = 800
 RETRY_MAX_S = 6 * 3600
 # A call the router refused (no credit, max price, no model) waits this long and keeps its
@@ -291,12 +293,12 @@ async def discover(store: Store, now_ms: int, since_ms: Optional[int] = None,
 
 
 async def discover_feed(store: Store, now_ms: int, limit: int = DISCOVER_LIMIT) -> int:
-    """Queue the feed items first seen in the lookback that have no row yet, while feed
-    analysis is on."""
+    """Queue the feed items first seen in the lookback, at least FEED_SETTLE_S ago so their
+    text has landed, that have no row yet, while feed analysis is on."""
     if not feed_on():
         return 0
     since_ms = now_ms - int(config.ENRICH["LOOKBACK_H"] * 3_600_000)
-    ids = await store.feed_item_candidates(since_ms, now_ms, limit)
+    ids = await store.feed_item_candidates(since_ms, now_ms - FEED_SETTLE_S * 1000, limit)
     return await store.add_analyses(FEED_ITEM, ids, now_ms)
 
 
@@ -330,6 +332,16 @@ async def _event_subject(store: Store, ev: EventRecord) -> Subject:
     url, text, published, trust = await _page(ev, store)
     return Subject(EVENT, ev.id, ev.headline, url, text, published_ms=published,
                    first_seen_ms=ev.first_seen_ms, category=ev.category, trust=trust, event=ev)
+
+
+def language(item: FeedItem) -> str:
+    """The feed's language when it has one, else detected from the text, or from the title and
+    summary when there is no text."""
+    if item.feed_lang:
+        return item.feed_lang.strip().lower().replace("_", "-").split("-")[0]
+    if item.text and item.text.strip():
+        return market.detect_language(None, item.text)
+    return market.detect_language(item.title, item.summary)
 
 
 def _item_subject(item: FeedItem) -> Subject:
@@ -415,7 +427,13 @@ async def _ask(router: Router, s: Subject) -> Tuple[dict, dict, str, float]:
     qs = market.questions_for(data, cands)
     got, cost = await router.chat(market_body(data, s, qs), c["MAX_PROMPT"], c["MAX_COMPLETION"])
     _logged(s, c["MODEL"], cost)
-    ans = market.normalise(got.get(data.prompt["questions_key"]), qs)
+    raw = got.get(data.prompt["questions_key"])
+    gaps = market.missing(raw, qs)
+    if gaps > market.MISSING_MAX:
+        logger.warning(f"[ENRICH] {s.kind} {s.id}: {gaps} of {len(qs)} answers missing; "
+                       f"basic fields only")
+        return parse(got), {}, "basic", cost
+    ans = market.normalise(raw, qs)
     fields = market.build(data, cands, ans, trust=s.trust, published_ms=s.published_ms,
                           found_ms=s.first_seen_ms,
                           lang=market.detect_language(s.title, s.text))
@@ -448,7 +466,7 @@ async def enrich_one(store: Store, router: Router, spend: Spend, row: AnalysisRo
             return await _skip(store, row, now_ms, "dup_claim")
         if not (item.title or item.text or item.summary):
             return await _skip(store, row, now_ms, "no_text")
-        lang = market.detect_language(item.title, item.text or item.summary)
+        lang = language(item)
         if lang != "en":
             return await _skip(store, row, now_ms, f"lang_{lang}",
                                market={"detected_language": lang})
@@ -533,7 +551,7 @@ async def run_forever(store: Store) -> None:
     router, spend, last_discover = make_router(), Spend(store), 0.0
     data = market.get()
     await market.refresh_profiles()
-    last_profiles = time.monotonic()
+    last_profiles = last_relink = time.monotonic()
     logger.info(f"[ENRICH] on: {config.ENRICH['MODEL']}, cap "
                 f"${config.ENRICH['DAILY_USD']:.2f}/day events, "
                 f"${config.ENRICH['FEED_DAILY_USD']:.2f}/day feed items, market "
@@ -545,6 +563,9 @@ async def run_forever(store: Store) -> None:
             if every > 0 and time.monotonic() - last_profiles >= every:
                 last_profiles = time.monotonic()
                 await market.refresh_profiles()
+            if feed_on() and time.monotonic() - last_relink >= RELINK_S:
+                last_relink = time.monotonic()
+                await feeds.relink(store, now_ms)
             if time.monotonic() - last_discover >= DISCOVER_S:
                 last_discover = time.monotonic()
                 await discover(store, now_ms)
