@@ -11,6 +11,8 @@ import time
 from pathlib import Path
 from typing import Dict, Optional, Tuple
 
+from alpharidge_ai.schema import Actor
+
 from app import config
 from app.services import enrich, product
 
@@ -35,17 +37,30 @@ def query(shift_days: int = 0, sources: Optional[str] = None) -> str:
     return sql
 
 
-def with_kinds(data: dict) -> dict:
+def _entity(entities, a: dict) -> Optional[dict]:
+    try:
+        actor = Actor(id=a.get("id") or a.get("name"), id_scheme=a.get("scheme") or "other",
+                      name=a.get("name"), role=a.get("role") or "subject")
+    except ValueError:
+        return None
+    link = entities.link(actor) if entities is not None else None
+    rec = link.entity if link is not None else None
+    return {"id": rec.key, "name": rec.name, "kind": rec.kind} if rec is not None else None
+
+
+def annotate(data: dict, entities=None) -> dict:
     """Each report's source kind (press_release, aggregator or news), read from its page, which
-    the snapshot carries only for this and never serves."""
+    the snapshot carries only for this and never serves; each actor's linked entity, if any."""
     for e in (data or {}).get("events") or ():
         for r in e.get("reports") or ():
             page = r.pop("_page", None)
             r["kind"] = product.source_kind(page) if page else None
+        for a in (e.get("detail") or {}).get("actors") or ():
+            a["entity"] = _entity(entities, a)
     return data
 
 
-async def snapshot(store, view: str) -> bytes:
+async def snapshot(store, view: str, entities=None) -> bytes:
     """The view's snapshot as gzipped JSON, cached for PRIORWIRE_CACHE_S."""
     hit = _cache.get(view)
     if hit and time.monotonic() - hit[0] < config.PRIORWIRE_CACHE_S:
@@ -54,7 +69,7 @@ async def snapshot(store, view: str) -> bytes:
         hit = _cache.get(view)
         if hit and time.monotonic() - hit[0] < config.PRIORWIRE_CACHE_S:
             return hit[1]
-        data = with_kinds(await store.read_only_json(query(VIEWS[view]), TIMEOUT_MS))
+        data = annotate(await store.read_only_json(query(VIEWS[view]), TIMEOUT_MS), entities)
         body = gzip.compress(json.dumps(data, separators=(",", ":")).encode(), 6)
         _cache[view] = (time.monotonic(), body)
         return body

@@ -8,6 +8,7 @@ from fastapi.testclient import TestClient
 from app import config
 from app import main as api_main
 from app.routers.claims import get_store
+from app.routers.product import get_entities
 from app.services import priorwire
 from app.utils import rate_limit
 
@@ -22,7 +23,19 @@ class Fake:
         self.calls.append(sql)
         return {"at": "2026-11-29T00:00:00Z", "sources": [], "gaps": {}, "events": [{"id": 1, "reports": [
             {"src": 1, "url": None, "_page": "https://www.prnewswire.com/news-releases/acme-301.html"},
-            {"src": 2, "url": None, "_page": "https://www.example-news.com/acme"}]}]}
+            {"src": 2, "url": None, "_page": "https://www.example-news.com/acme"}],
+            "detail": {"actors": [{"name": "Acme Inc.", "role": "acquirer", "id": "Acme Inc.",
+                                   "scheme": "other"},
+                                  {"name": "Nobody", "role": "target", "id": "Nobody",
+                                   "scheme": "other"}]}}]}
+
+
+class Index:
+    def link(self, actor):
+        if actor.name != "Acme Inc.":
+            return None
+        return type("L", (), {"entity": type("R", (), {"key": "wikidata:Q1", "name": "Acme",
+                                                        "kind": "company"})()})()
 
 
 @pytest.fixture
@@ -34,6 +47,7 @@ def api(monkeypatch):
     store = Fake()
     app = api_main.create_app()
     app.dependency_overrides[get_store] = lambda: store
+    app.dependency_overrides[get_entities] = Index
     return TestClient(app), store
 
 
@@ -155,3 +169,10 @@ def test_a_text_search_embeds_the_query_and_counts_its_cost(search, monkeypatch)
     monkeypatch.setattr(enrich.Spend, "add", add)
     r = client.get("/priorwire/similar?q=acme%20deal", headers=auth())
     assert r.status_code == 200 and store.calls[0][1] == [0.1] * 384 and spent == [0.00001]
+
+
+def test_an_actor_carries_the_entity_its_name_links_to(api):
+    client, _ = api
+    actors = client.get("/priorwire/snapshot", headers=auth()).json()["events"][0]["detail"]["actors"]
+    assert actors[0]["entity"] == {"id": "wikidata:Q1", "name": "Acme", "kind": "company"}
+    assert actors[1]["entity"] is None

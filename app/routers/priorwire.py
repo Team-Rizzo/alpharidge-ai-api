@@ -13,6 +13,7 @@ from fastapi.responses import Response
 
 from app import config
 from app.routers.claims import get_store
+from app.routers.product import get_entities
 from app.services import enrich, priorwire
 from app.services.store import Store
 from app.utils.rate_limit import buckets
@@ -43,11 +44,11 @@ def keyed(bucket: str):
 
 @router.get("/snapshot")
 async def snapshot(view: str = "live", who: str = Depends(keyed("priorwire")),
-                   store: Store = Depends(get_store)):
+                   store: Store = Depends(get_store), entities=Depends(get_entities)):
     if view not in priorwire.VIEWS:
         raise HTTPException(status_code=400, detail="bad_view")
     t0 = time.monotonic()
-    body = await priorwire.snapshot(store, view)
+    body = await priorwire.snapshot(store, view, entities)
     logger.info(f"[PRIORWIRE] {who} view={view} bytes={len(body)} "
                 f"ms={round((time.monotonic() - t0) * 1000)}")
     return Response(content=body, media_type="application/json",
