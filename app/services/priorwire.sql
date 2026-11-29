@@ -1,4 +1,5 @@
 -- PriorWire snapshot, read only, one JSON object. Events: every published event of the last 7 days
+-- (or of a window given as since and until, app/services/priorwire.py)
 -- with at least one attributed source (at most 60,000), tier "verified", with its market analysis
 -- if any. Context: market-relevant analysed feed items first seen in the window whose page is no
 -- claim's on an event here (at most 5,000, newest first), tier "feed". Assets come without their
@@ -6,7 +7,7 @@
 -- (app/services/priorwire.py). What the window leaves out is counted in gaps.filtered7.
 with ev as (
   select e.* from events e
-  where e.first_seen_at > now() - interval '7 days' and e.first_seen_at <= now()
+  where e.first_seen_at > {since} and e.first_seen_at <= {until} and e.first_seen_at <= now()
     and e.confidence in ('confirmed', 'reported') and e.hold is null and e.publish_at <= now()
     and exists (select 1 from source_event se where se.event_id = e.id)
   order by e.first_seen_at desc
@@ -48,7 +49,7 @@ ctx as (
     case when x.market_relevant is not null then {market} end analysis
   from feed_item fi join analysis x on x.subject_kind = 'feed_item' and x.subject_id = fi.id and x.status = 'done'
   left join feed f on f.id = fi.feed_id
-  where fi.first_seen_at > now() - interval '7 days' and fi.first_seen_at <= now() and fi.event_id is null
+  where fi.first_seen_at > {since} and fi.first_seen_at <= {until} and fi.first_seen_at <= now() and fi.event_id is null
     and x.market_relevant >= 0.5
     -- the page as a claim may have spelled it (app/services/feeds.py url_forms)
     and not exists (select 1 from claim c where c.source_url = any(array[fi.url, fi.url_norm,

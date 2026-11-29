@@ -43,13 +43,23 @@ def keyed(bucket: str, keys: str = "PRIORWIRE_KEYS"):
 
 
 @router.get("/snapshot")
-async def snapshot(view: str = "live", who: str = Depends(keyed("priorwire")),
+async def snapshot(view: str = "live", since: Optional[str] = None,
+                   until: Optional[str] = None, who: str = Depends(keyed("priorwire")),
                    store: Store = Depends(get_store), entities=Depends(get_entities)):
+    """The last 7 days' snapshot, or with `since` and `until` (ISO, at most a day apart) the
+    same object for the events first seen in that window."""
     if view not in priorwire.VIEWS:
         raise HTTPException(status_code=400, detail="bad_view")
+    try:
+        span = priorwire.window(since, until)
+    except ValueError as e:
+        detail = str(e) if str(e) in ("since_and_until", "bad_window") else "bad_time"
+        raise HTTPException(status_code=400, detail=detail)
+    if span and view != "live":
+        raise HTTPException(status_code=400, detail="window_is_live_only")
     t0 = time.monotonic()
-    body = await priorwire.snapshot(store, view, entities)
-    logger.info(f"[PRIORWIRE] {who} view={view} bytes={len(body)} "
+    body = await priorwire.snapshot(store, view, entities, span)
+    logger.info(f"[PRIORWIRE] {who} view={view} since={since} until={until} bytes={len(body)} "
                 f"ms={round((time.monotonic() - t0) * 1000)}")
     return Response(content=body, media_type="application/json",
                     headers={"Content-Encoding": "gzip", "Cache-Control": "no-store"})

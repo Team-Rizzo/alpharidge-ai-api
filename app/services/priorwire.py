@@ -8,6 +8,7 @@ import asyncio
 import gzip
 import json
 import time
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Dict, Optional, Tuple
 
@@ -21,6 +22,8 @@ SQL = (Path(__file__).with_name("priorwire.sql")).read_text()
 VIEWS = {"live": 0, "free": 30}
 TIMEOUT_MS = 90_000
 SHOWN = {"settle": "c.settle_at <= now()", "now": "true"}
+# A window (since, until) is at most this long; the default window is the last 7 days.
+WINDOW_MAX = timedelta(days=1)
 # The market fields a snapshot event or context item carries (of store.MARKET_FIELDS).
 MARKET = ("market_sentiment", "overall_sentiment_score", "sector_symbol", "sector_id",
           "impact_level", "content_type", "factual_confidence", "event_type", "primary_geo",
@@ -37,12 +40,31 @@ _cache: Dict[str, Tuple[float, bytes]] = {}
 _locks: Dict[str, asyncio.Lock] = {}
 
 
-def query(shift_days: int = 0, sources: Optional[str] = None) -> str:
-    """The snapshot SQL, `shift_days` in the past, with the source rule applied."""
+def window(since: Optional[str], until: Optional[str]) -> Optional[Tuple[datetime, datetime]]:
+    """The (since, until] window of two ISO timestamps, or None for neither; ValueError unless
+    both are given, since is before until and the window is at most WINDOW_MAX."""
+    if since is None and until is None:
+        return None
+    if since is None or until is None:
+        raise ValueError("since_and_until")
+    a, b = (datetime.fromisoformat(t.replace("Z", "+00:00")) for t in (since, until))
+    a, b = (t if t.tzinfo else t.replace(tzinfo=timezone.utc) for t in (a, b))
+    if not a < b <= a + WINDOW_MAX:
+        raise ValueError("bad_window")
+    return a, b
+
+
+def query(shift_days: int = 0, sources: Optional[str] = None,
+          span: Optional[Tuple[datetime, datetime]] = None) -> str:
+    """The snapshot SQL, `shift_days` in the past or for events first seen in `span`, with the
+    source rule applied."""
     shown = SHOWN.get(sources or config.PRIORWIRE_SOURCES)
     if shown is None:
         raise ValueError(f"PRIORWIRE_SOURCES must be one of {sorted(SHOWN)}")
-    sql = SQL.replace("{shown}", shown).replace("{market}", _MARKET_SQL)
+    since, until = ((f"'{t.astimezone(timezone.utc).isoformat()}'::timestamptz" for t in span)
+                    if span else ("now() - interval '7 days'", "now()"))
+    sql = (SQL.replace("{shown}", shown).replace("{market}", _MARKET_SQL)
+           .replace("{since}", since).replace("{until}", until))
     if shift_days:
         sql = sql.replace("now()", f"(now() - interval '{int(shift_days)} days')")
     return sql
@@ -71,8 +93,13 @@ def annotate(data: dict, entities=None) -> dict:
     return data
 
 
-async def snapshot(store, view: str, entities=None) -> bytes:
-    """The view's snapshot as gzipped JSON, cached for PRIORWIRE_CACHE_S."""
+async def snapshot(store, view: str, entities=None,
+                   span: Optional[Tuple[datetime, datetime]] = None) -> bytes:
+    """The view's snapshot as gzipped JSON, cached for PRIORWIRE_CACHE_S; a window's is not
+    cached."""
+    if span:
+        data = annotate(await store.read_only_json(query(span=span), TIMEOUT_MS), entities)
+        return gzip.compress(json.dumps(data, separators=(",", ":")).encode(), 6)
     hit = _cache.get(view)
     if hit and time.monotonic() - hit[0] < config.PRIORWIRE_CACHE_S:
         return hit[1]

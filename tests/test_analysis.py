@@ -486,6 +486,7 @@ def test_the_snapshot_marks_tiers_and_carries_market_analysis_and_context():
     assert "'assets', x.assets" not in sql and "'decisions', x." not in sql
     assert sql.count("json_agg(a - 'decisions' - 'evidence')") == 2
     assert ("fi.first_seen_at > now() - interval '7 days' and fi.first_seen_at <= now() "
+            "and fi.first_seen_at <= now() "
             "and fi.event_id is null") in sql
     free = priorwire.query(30)
     assert "fi.first_seen_at <= (now() - interval '30 days')" in free

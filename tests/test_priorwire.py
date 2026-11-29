@@ -177,3 +177,33 @@ def test_an_actor_carries_the_entity_its_name_links_to(api):
     actors = client.get("/priorwire/snapshot", headers=auth()).json()["events"][0]["detail"]["actors"]
     assert actors[0]["entity"] == {"id": "wikidata:Q1", "name": "Acme", "kind": "company"}
     assert actors[1]["entity"] is None
+
+
+def test_a_window_reads_the_events_first_seen_in_it_uncached(api):
+    client, store = api
+    url = "/priorwire/snapshot?since=2026-11-11T00:00:00Z&until=2026-11-12T00:00:00Z"
+    assert client.get(url, headers=auth()).status_code == 200
+    assert client.get(url, headers=auth()).status_code == 200
+    assert len(store.calls) == 2
+    sql = store.calls[0]
+    assert ("e.first_seen_at > '2026-11-11T00:00:00+00:00'::timestamptz and e.first_seen_at <= "
+            "'2026-11-12T00:00:00+00:00'::timestamptz and e.first_seen_at <= now()") in sql
+    assert "fi.first_seen_at > '2026-11-11T00:00:00+00:00'::timestamptz" in sql
+    assert "e.publish_at <= now()" in sql and "{since}" not in sql
+
+
+def test_a_window_needs_both_ends_at_most_a_day_apart(api):
+    client, _ = api
+    for bad, why in (("since=2026-11-11T00:00:00Z", "since_and_until"),
+                     ("since=2026-11-12T00:00:00Z&until=2026-11-11T00:00:00Z", "bad_window"),
+                     ("since=2026-11-11T00:00:00Z&until=2026-11-12T00:00:01Z", "bad_window"),
+                     ("since=yesterday&until=2026-11-12T00:00:00Z", "bad_time"),
+                     ("since=2026-11-11T00:00:00Z&until=2026-11-12T00:00:00Z&view=free",
+                      "window_is_live_only")):
+        r = client.get("/priorwire/snapshot?" + bad, headers=auth())
+        assert r.status_code == 400 and r.json()["detail"] == why
+
+
+def test_the_default_window_is_the_last_seven_days():
+    sql = priorwire.query()
+    assert "e.first_seen_at > now() - interval '7 days' and e.first_seen_at <= now()" in sql
