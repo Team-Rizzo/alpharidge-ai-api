@@ -162,7 +162,7 @@ async def match_item(store: Store, row: AnswerKeyRow, entities: EntityIndex,
         logger.warning(f"Answer key: item {row.id} is not a valid probe: {e!r}")
         return row.status
     for p in named_probes(row.payload, probe):
-        ev = await novelty.find_known(store, p, entities, places)
+        ev = await novelty.find_known(store, p, entities, places, now_ms)
         if ev is not None:
             break
     if ev is None:

@@ -388,3 +388,45 @@ async def test_without_the_start_one_side_still_finds_a_match(entities):
                 entities)
     later = _event("match_result", ["Ajax", "Malmo"], "team", score, day=4)
     assert (await _decide(store, later, entities)).state == "known"
+
+
+@pytest.fixture
+def sides(monkeypatch):
+    monkeypatch.setitem(novelty.EVENT_LANE, novelty.BOTH_SIDES, 1)
+
+
+async def test_a_match_result_with_both_sides_meets_only_that_game(entities, sides):
+    score = [{"field": "score", "value": "2-1"}]
+    store = MemoryStore()
+    first = await index(store, Claim(**_event("match_result", ["Bruins", "Flames"], "team",
+                                              score)), entities)
+    again = _event("match_result", ["Calgary Flames", "Boston Bruins"], "team", score)
+    n = await _decide(store, again, entities)
+    assert (n.state, n.event_id) == ("known", first.id)
+    late = _event("match_result", ["Bruins", "Flames"], "team", score, day=1)
+    assert (await _decide(store, late, entities)).state == "known"
+    later = _event("match_result", ["Canucks", "Bruins"], "team", score, day=4)
+    assert (await _decide(store, later, entities)).state == "new"
+    rematch = _event("match_result", ["Bruins", "Flames"], "team", score, day=3)
+    assert (await _decide(store, rematch, entities)).state == "new"
+    # One side alone matches as before.
+    n = await _decide(store, _event("match_result", ["Bruins"], "team", score, day=4),
+                      entities)
+    assert (n.state, n.event_id) == ("known", first.id)
+    claim = Claim(**later)
+    assert await novelty.find_known(store, claim, entities, PlaceIndex(), NOW_MS) is None
+    assert await novelty.near_events(store, claim, entities, PlaceIndex(), (), NOW_MS) == []
+    near = await novelty.near_events(store, Claim(**again), entities, PlaceIndex(), (), NOW_MS)
+    assert [e.id for e in near] == [first.id]
+
+
+async def test_without_the_start_both_sides_find_any_game_of_one(entities):
+    score = [{"field": "score", "value": "2-1"}]
+    store = MemoryStore()
+    first = await index(store, Claim(**_event("match_result", ["Bruins", "Flames"], "team",
+                                              score)), entities)
+    later = _event("match_result", ["Canucks", "Bruins"], "team", score, day=4)
+    n = await _decide(store, later, entities)
+    assert (n.state, n.event_id) == ("known", first.id)
+    near = await novelty.near_events(store, Claim(**later), entities, PlaceIndex(), (), NOW_MS)
+    assert [e.id for e in near] == [first.id]

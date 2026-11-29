@@ -306,9 +306,10 @@ class Verifier:
                                          day - DAY_MS, day, row.id,
                                          ("judge_reject", "judge_unclear"))
 
-    async def _near(self, store: Store, claim: Claim, row: ClaimRow) -> List[EventRecord]:
+    async def _near(self, store: Store, claim: Claim, row: ClaimRow,
+                    now_ms: int = 0) -> List[EventRecord]:
         own = [i for i in (row.event_id,) if i is not None]
-        return await novelty.near_events(store, claim, self.index(), self.places, own)
+        return await novelty.near_events(store, claim, self.index(), self.places, own, now_ms)
 
     def wake(self, claim_id: int) -> None:
         """A claim waiting for page verdicts is looked at again on the next pass."""
@@ -419,7 +420,7 @@ class Verifier:
         fields = {"source_id": source.id}
         contrastive = False
         if result.passed and row.route in PRIZE_ROUTES:
-            near = await self._near(store, claim, row) if near is None else near
+            near = await self._near(store, claim, row, now_ms) if near is None else near
             hit = await _aside(novelty.contrastive, page.text,
                                [e for e in near if e.id != row.event_id],
                                novelty.subject_names(claim, self.index()))

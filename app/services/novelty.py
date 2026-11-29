@@ -80,8 +80,8 @@ _CLUB_WORDS = ("fc", "cf", "sc", "afc", "ac", "rc", "cd", "ud", "sv", "fk", "bk"
 _CLUB_COMMON = ("city", "united", "town", "county", "athletic", "rovers", "real", "sporting",
                 "state", "saint", "san", "new", "north", "south", "east", "west")
 # When each newer rule starts (EVENT_LANE keys).
-TYPE_CHECK, RETYPE_ON_PASS, NAME_FORMS = (
-    "TYPE_CHECK_FROM_MS", "RETYPE_ON_PASS_FROM_MS", "NAME_FORMS_FROM_MS")
+TYPE_CHECK, RETYPE_ON_PASS, NAME_FORMS, BOTH_SIDES = (
+    "TYPE_CHECK_FROM_MS", "RETYPE_ON_PASS_FROM_MS", "NAME_FORMS_FROM_MS", "TWO_SIDED_FROM_MS")
 
 
 KNOWN, NEW = "known", "new"
@@ -459,14 +459,15 @@ def _sides_meet(ident: Identity, cand: EventRecord) -> bool:
 
 
 def _matches(ident: Identity, cand: EventRecord, subject: Optional[frozenset] = None,
-             rules: bool = False) -> bool:
+             rules: bool = False, sides: bool = False) -> bool:
     """Same type group, same main subject and a matching place. Under the newer rules the
     subject also meets by another form of its name (and a person by surname), and a
-    two-sided event needs both sides on the day."""
+    two-sided event needs both sides on the day. `sides`: a claim that gives both sides
+    needs both on the day."""
     spec = TYPE_SPEC.get(_type(cand.event_type))
     if spec is None:
         return False
-    if rules and ident.event_type.value in TWO_SIDED:
+    if ident.event_type.value in TWO_SIDED and (rules or sides and len(ident.sides) == 2):
         return _sides_meet(ident, cand)
     subject = ident.subject if subject is None else subject
     meets = bool(subject & set(cand.subject_keys))
@@ -564,7 +565,7 @@ async def decide(store: Store, claim: Claim, entities: EntityIndex, places: Plac
     """`listing` is true for a page that lists several events (a calendar, a results table):
     it is matched by identity only."""
     ident = identity(claim, entities, places, filer)
-    rules = on(NAME_FORMS, now_ms)
+    rules, sides = on(NAME_FORMS, now_ms), on(BOTH_SIDES, now_ms)
 
     def known(ev: EventRecord, cands=(), prize: bool = True) -> Novelty:
         ids = [c.id for c in cands]
@@ -602,13 +603,14 @@ async def decide(store: Store, claim: Claim, entities: EntityIndex, places: Plac
     cands = [c.id for c in found]
 
     # Identity first, then a re-worded copy by its figures; known events win over open lines.
-    matched = ([c for c in found if _matches(ident, c, rules=rules)]
+    matched = ([c for c in found if _matches(ident, c, rules=rules, sides=sides)]
                or [c for c in found if _same_numbers(ident, claim, c)])
     if matched:
         ev = max(matched, key=lambda c: (c.confidence != "line", -c.id))
         return await rival(ev, known(ev, found))
     # An unverified CIK finds an event keyed by that CIK, but never takes its open prize.
-    by_cik = [c for c in found if ident.claimed and _matches(ident, c, ident.claimed)]
+    by_cik = [c for c in found
+              if ident.claimed and _matches(ident, c, ident.claimed, sides=sides)]
     if by_cik:
         ev = max(by_cik, key=lambda c: (c.confidence != "line", -c.id))
         return known(ev, found, prize=False)
@@ -636,24 +638,30 @@ async def _candidates(store: Store, claim: Claim, ident: Identity) -> List[Event
 
 
 async def near_events(store: Store, claim: Claim, entities: EntityIndex, places: PlaceIndex,
-                      exclude: Iterable[int] = ()) -> List[EventRecord]:
-    """Known events near a claim, for the post-fetch contrastive check."""
+                      exclude: Iterable[int] = (), now_ms: int = 0) -> List[EventRecord]:
+    """Known events near a claim, for the post-fetch contrastive check. A claim that gives
+    both sides of a two-sided event is never near another game of one side."""
     skip = set(exclude)
-    found = await _candidates(store, claim, identity(claim, entities, places))
-    return [e for e in found if e.confidence != "line" and e.id not in skip]
+    ident = identity(claim, entities, places)
+    other_game = (on(BOTH_SIDES, now_ms) and ident.event_type.value in TWO_SIDED
+                  and len(ident.sides) == 2)
+    found = await _candidates(store, claim, ident)
+    return [e for e in found if e.confidence != "line" and e.id not in skip
+            and not (other_game and e.event_type in TWO_SIDED and not _sides_meet(ident, e))]
 
 
 async def find_known(store: Store, claim: Claim, entities: EntityIndex,
-                     places: PlaceIndex) -> Optional[EventRecord]:
+                     places: PlaceIndex, now_ms: int = 0) -> Optional[EventRecord]:
     """The known event a claim describes, by the same identity rules as `decide`."""
     ident = identity(claim, entities, places)
+    sides = on(BOTH_SIDES, now_ms)
     hit = await store.event_by_identity([ident.hard_key] if ident.hard_key else [],
                                         ident.fingerprint)
     if hit is not None and hit.confidence != "line" and _attached(ident, claim, hit):
         return hit
     found = [c for c in await _candidates(store, claim, ident)
              if c.confidence != "line"
-             and (_matches(ident, c) or _matches(ident, c, ident.claimed))]
+             and any(_matches(ident, c, subj, sides=sides) for subj in (None, ident.claimed))]
     return min(found, key=lambda c: c.id) if found else None
 
 
