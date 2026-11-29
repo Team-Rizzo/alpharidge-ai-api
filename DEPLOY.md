@@ -265,4 +265,11 @@ Do not roll back once `QUALITY_FROM` is set (above). The writer goes first and i
   .venv/bin/python scripts/enrich_backfill.py --apply
   ```
 - **Settings**, all off by default: `EL_MARKET_DATA_DIR` (the private market data folder), `EL_MARKET_PROFILE_DATABASE_URL` (read once at start; `EL_MARKET_PROFILE_REFRESH_S` to read it again), `EL_FEED_DAILY_USD` and `ANALYSIS_KEYS` (`name:sha256hex`, as for PriorWire). `EL_FEED_SETTLE_S` (2100) is how old a feed item must be before it is queued; keep it longer than the scraper's cycle.
+- **Feed writer role** for the scraper's `V4_FEED_DATABASE_URL`; seed `feed` with an owner connection:
+  ```sql
+  GRANT SELECT ON feed TO feed_writer;
+  GRANT SELECT, INSERT ON feed_item TO feed_writer;
+  GRANT UPDATE (text, url, url_norm, extras) ON feed_item TO feed_writer;
+  GRANT USAGE ON SEQUENCE feed_item_id_seq TO feed_writer;
+  ```
 - **Rollback:** the old code runs on this schema, so revert the code and leave the tables. The old code enriches from `event_enrichment` as it stood at the copy.
