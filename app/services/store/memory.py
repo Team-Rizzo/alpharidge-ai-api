@@ -1014,6 +1014,13 @@ class MemoryStore:
             attempts=attempts if count else attempts - 1)
         return True
 
+    async def touch_analysis(self, kind, subject_id):
+        r = self.analysis_rows.get((kind, subject_id))
+        if r is None or r.status != "done":
+            return False
+        self.analysis_rows[(kind, subject_id)] = replace(r, done_ms=int(time.time() * 1000))
+        return True
+
     async def get_analysis(self, kind, subject_id):
         r = self.analysis_rows.get((kind, subject_id))
         return replace(r, market=copy.deepcopy(r.market)) if r else None
@@ -1100,10 +1107,11 @@ class MemoryStore:
         return replace(it, extras=copy.deepcopy(it.extras), outlet=f.outlet if f else None,
                        trust=f.trust if f else None, feed_lang=f.lang if f else None)
 
-    async def unlinked_feed_items(self, since_ms, after_id, limit):
-        return [replace(it) for _, it in sorted(self.feed_items.items())
-                if it.id > after_id and it.event_id is None
-                and (it.first_seen_ms or 0) >= since_ms][:limit]
+    async def unlinked_feed_items(self, since_ms, after, limit):
+        return [replace(it) for it in sorted(self.feed_items.values(),
+                                             key=lambda it: (it.first_seen_ms or 0, it.id))
+                if it.event_id is None and (it.first_seen_ms or 0) >= since_ms
+                and (after is None or ((it.first_seen_ms or 0), it.id) > tuple(after))][:limit]
 
     async def feed_item_candidates(self, since_ms, until_ms, limit):
         return [it.id for it in sorted(self.feed_items.values(),

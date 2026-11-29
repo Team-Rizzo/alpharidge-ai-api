@@ -672,6 +672,12 @@ async def test_feed_items_one_per_page_and_their_analysis(store):
     page_claim = await store.create_claim(replace(claim("contract-" + tag), source_url=url))
     assert [c.id for c in await store.claims_at_urls([url, "https://none.example/"])] == [
         page_claim.id]
+    assert added.id in [x.id for x in await store.unlinked_feed_items(base, None, 500)]
+    assert added.id not in [x.id for x in await store.unlinked_feed_items(base + 1001, None, 500)]
+    assert added.id not in [x.id for x in await store.unlinked_feed_items(
+        base, (base + 1000, added.id), 500)]
+    assert added.id in [x.id for x in await store.unlinked_feed_items(
+        base, (base + 1000, added.id - 1), 500)]
     await store.link_feed_item(added.id, page_claim.id, None)
     assert (await store.get_feed_item(added.id)).claim_id == page_claim.id
 

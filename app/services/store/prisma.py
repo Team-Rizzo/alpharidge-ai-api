@@ -1384,6 +1384,11 @@ class PrismaStore:
             int(subject_id), attempts, run_ms, error, 0 if count else 1, kind)
         return bool(n)
 
+    async def touch_analysis(self, kind, subject_id):
+        return bool(await self.db.execute_raw(
+            "UPDATE analysis SET done_at = clock_timestamp() WHERE subject_kind = $1 "
+            "AND subject_id = $2::bigint AND status = 'done'", kind, int(subject_id)))
+
     async def get_analysis(self, kind, subject_id):
         rows = await self.db.query_raw(
             f"SELECT {_ANALYSIS_COLS} FROM analysis x "
@@ -1521,14 +1526,21 @@ class PrismaStore:
             "ORDER BY fi.first_seen_at, fi.id LIMIT $3", since_ms, until_ms, int(limit))
         return [int(r["id"]) for r in rows]
 
-    async def unlinked_feed_items(self, since_ms, after_id, limit):
+    async def unlinked_feed_items(self, since_ms, after, limit):
+        args = [since_ms, int(limit)]
+        cond = ""
+        if after is not None:
+            args += [int(after[0]), int(after[1])]
+            cond = ("AND (first_seen_at, id) > (to_timestamp($3::double precision / 1000), "
+                    "$4::bigint) ")
         rows = await self.db.query_raw(
-            "SELECT id, kind, url, url_norm, event_id, claim_id FROM feed_item "
+            "SELECT id, kind, url, url_norm, event_id, claim_id, "
+            "(extract(epoch FROM first_seen_at) * 1000)::bigint AS first_seen_ms FROM feed_item "
             "WHERE first_seen_at >= to_timestamp($1::double precision / 1000) "
-            "AND event_id IS NULL AND id > $2::bigint ORDER BY id LIMIT $3",
-            since_ms, int(after_id), int(limit))
+            f"AND event_id IS NULL {cond}ORDER BY first_seen_at, id LIMIT $2", *args)
         return [FeedItem(kind=r["kind"], url=r["url"], url_norm=r["url_norm"],
-                         event_id=r["event_id"], claim_id=_int(r["claim_id"]), id=int(r["id"]))
+                         event_id=r["event_id"], claim_id=_int(r["claim_id"]),
+                         first_seen_ms=_int(r["first_seen_ms"]), id=int(r["id"]))
                 for r in rows]
 
     async def link_feed_item(self, item_id, claim_id, event_id):

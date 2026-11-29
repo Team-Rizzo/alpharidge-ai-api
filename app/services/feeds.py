@@ -73,12 +73,12 @@ RELINK_BATCH = 1000
 async def relink(store: Store, now_ms: int) -> int:
     """Link the feed items of the last RELINK_DAYS that have no event to a claim on their
     page that came since; returns how many changed."""
-    since, after, n = now_ms - RELINK_DAYS * 86_400_000, 0, 0
+    since, after, n = now_ms - RELINK_DAYS * 86_400_000, None, 0
     while True:
         items = await store.unlinked_feed_items(since, after, RELINK_BATCH)
         if not items:
             return n
-        after = items[-1].id
+        after = (items[-1].first_seen_ms or 0, items[-1].id)
         claims = await store.claims_at_urls(sorted({u for it in items for u in url_forms(it.url)}))
         for it in items:
             c = _first(it, claims)

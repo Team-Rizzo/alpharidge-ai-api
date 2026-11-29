@@ -704,6 +704,9 @@ class Store(Protocol):
         """Back to pending at run_ms, if still running on that attempt; `count` False gives
         the attempt back."""
     async def get_analysis(self, kind: str, subject_id: int) -> Optional[AnalysisRow]: ...
+    async def touch_analysis(self, kind: str, subject_id: int) -> bool:
+        """A done row saved again now, so /analysis serves it once more (an event shown again
+        after a hold); False when there is none."""
     async def analysis_spend(self, day: date, scope: str) -> float: ...
     async def add_analysis_spend(self, day: date, scope: str, usd: float) -> None: ...
     async def analysis_page(self, kind: Optional[str], after: Optional[Tuple[int, str, int]],
@@ -723,9 +726,10 @@ class Store(Protocol):
     async def feed_item_candidates(self, since_ms: int, until_ms: int,
                                    limit: int) -> List[int]:
         """Feed items first seen in [since_ms, until_ms] with no analysis row, oldest first."""
-    async def unlinked_feed_items(self, since_ms: int, after_id: int,
+    async def unlinked_feed_items(self, since_ms: int, after: Optional[Tuple[int, int]],
                                   limit: int) -> List[FeedItem]:
-        """Feed items first seen since since_ms with no event, by id after after_id."""
+        """Feed items first seen since since_ms with no event, in (first_seen_ms, id) order
+        after `after`."""
     async def link_feed_item(self, item_id: int, claim_id: int,
                              event_id: Optional[int]) -> None: ...
     async def claims_at_urls(self, urls: Sequence[str]) -> List[ClaimRow]:
