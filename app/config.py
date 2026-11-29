@@ -43,7 +43,7 @@ DB_CONNECTION_LIMIT = os.getenv(
     "EL_DB_READER_CONNECTION_LIMIT" if API_ROLE == "reader" else "EL_DB_CONNECTION_LIMIT", "")
 DB_POOL_TIMEOUT_S = os.getenv("EL_DB_POOL_TIMEOUT_S", "")
 READER_ROUTES = (r"/health", r"/claims", r"/claims/\d+", r"/events(/.*)?", r"/entities/.+", r"/feed",
-                 r"/dashboard/.+", r"/priorwire/(snapshot|similar)")
+                 r"/dashboard/.+", r"/priorwire/(snapshot|similar)", r"/analysis")
 
 # Validator settings served on /config/subnet from VALIDATOR_<KEY> env vars, when set.
 # The judge endpoint and model go to REVERIFY_VALIDATORS only.
@@ -279,8 +279,9 @@ PRODUCT_API_KEYS: set[str] = {hashlib.sha256(k.encode()).hexdigest()
                               for k in _csv("PRODUCT_API_KEYS")}
 
 
-# PriorWire's server keys (/priorwire/snapshot and /similar), one per consumer, as "name:sha256hex" so the
-# keys themselves never sit in the environment. Removing an entry and restarting revokes it.
+# PriorWire's server keys (/priorwire/snapshot and /similar, and /analysis), one per consumer,
+# as "name:sha256hex" so the keys themselves never sit in the environment. Removing an entry
+# and restarting revokes it.
 PRIORWIRE_KEYS: dict[str, str] = {h.strip().lower(): n.strip() for n, _, h in
                                   (e.partition(":") for e in _csv("PRIORWIRE_KEYS")) if n and h}
 # When a report's link and quote reach PriorWire: "settle" (once its claim settles, as on the

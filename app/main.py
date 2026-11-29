@@ -12,7 +12,9 @@ from fastapi.responses import JSONResponse
 from starlette.middleware.base import BaseHTTPMiddleware
 
 from app import config, db
-from app.routers import claims, dashboard, judge, ledger, mechanism, ops, priorwire, product, scoops
+from app.routers import (
+    analysis, claims, dashboard, judge, ledger, mechanism, ops, priorwire, product, scoops,
+)
 from app.routers import config as config_router
 from app.utils import auth, block, hotkey_whitelist, parse_pool
 from app.utils.body_limit import BodyLimit
@@ -212,6 +214,7 @@ def create_app() -> FastAPI:
         app.include_router(module.router, dependencies=[Depends(limit("public"))])
     app.include_router(claims.router, dependencies=[Depends(limit("claims"))])
     app.include_router(priorwire.router)
+    app.include_router(analysis.router)
     return app
 
 
