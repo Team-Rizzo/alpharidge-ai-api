@@ -1564,7 +1564,7 @@ model FeedItem {
 
 /// The analysis of a published event or a feed item (app/services/enrich.py): the work row,
 /// summary, sentiment, place and embedding, and the market fields when they were asked.
-/// The HNSW index on embedding and the partial index on done rows are hand-written SQL.
+/// The partial index on done rows is hand-written SQL.
 model Analysis {
   subjectKind           String                      @map("subject_kind")
   subjectId             BigInt                      @map("subject_id")

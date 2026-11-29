@@ -135,7 +135,7 @@ Migrations live in `prisma/migrations`: a `baseline`, then the event-lane migrat
 
 The baseline's tables outside the event lane are kept as they are; no migration drops them.
 
-Some pieces are hand-written SQL that Prisma can't express: the HNSW indexes on `events.embedding` and `analysis.embedding`, the partial index on done `analysis` rows, the `feed` unique index on `(kind, COALESCE(url, handle))` and the append-only trigger on `ledger_entry`. When you generate a new migration with `prisma migrate dev`, delete the `DROP INDEX` lines Prisma adds for the HNSW indexes before committing it.
+Some pieces are hand-written SQL that Prisma can't express: the HNSW index on `events.embedding`, the partial index on done `analysis` rows, the `feed` unique index on `(kind, COALESCE(url, handle))` and the append-only trigger on `ledger_entry`. When you generate a new migration with `prisma migrate dev`, delete the `DROP INDEX` Prisma adds for the HNSW index before committing it.
 
 Prisma runs each migration file as one transaction, on one session for the whole deploy. On a large live table, keep a lock-taking change short with a transaction-local `lock_timeout` (`SET LOCAL` or `set_config(..., true)`; a plain `SET` carries into the next migration), put a `CREATE INDEX CONCURRENTLY` alone in its own file, and backfill with a script rather than in the migration. [DEPLOY.md](DEPLOY.md) is the runbook for the `claim.decided_at` release, which does all three.
 

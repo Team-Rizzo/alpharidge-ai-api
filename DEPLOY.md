@@ -255,3 +255,14 @@ Do not roll back once `QUALITY_FROM` is set (above). The writer goes first and i
   
   Moved claims show again in their miners' change feeds.
 - **Rollback:** the old code runs on this schema, so revert the code and leave the index.
+
+## Analysis hub
+
+- **Migration:** `20261129000000_analysis_hub` adds `feed`, `feed_item`, `analysis` and `analysis_spend`, and copies `event_enrichment` and `enrichment_spend` into them. The copy is a snapshot: whatever the old API enriches between the migration and the writer's restart stays in `event_enrichment` only.
+- **Restart the writer.** It now works from `analysis` and no longer writes `event_enrichment`.
+- **After the restart**, queue again what the old API did after the copy (rows that exist are left alone):
+  ```bash
+  .venv/bin/python scripts/enrich_backfill.py --apply
+  ```
+- **Settings**, all off by default: `EL_MARKET_DATA_DIR` (the private market data folder), `EL_MARKET_PROFILE_DATABASE_URL`, `EL_FEED_DAILY_USD` and `ANALYSIS_KEYS` (`name:sha256hex`, as for PriorWire).
+- **Rollback:** the old code runs on this schema, so revert the code and leave the tables. The old code enriches from `event_enrichment` as it stood at the copy.

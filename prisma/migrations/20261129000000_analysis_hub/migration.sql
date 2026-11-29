@@ -119,5 +119,3 @@ FROM "event_enrichment" x JOIN "events" e ON e."id" = x."event_id";
 
 INSERT INTO "analysis_spend" ("day", "scope", "usd", "calls")
 SELECT "day", 'event', "usd", "calls" FROM "enrichment_spend";
-
-CREATE INDEX "idx_analysis_embedding" ON "analysis" USING hnsw ("embedding" vector_cosine_ops);
