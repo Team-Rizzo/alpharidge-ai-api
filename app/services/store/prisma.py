@@ -18,7 +18,7 @@ from app.services.store.rows import (
     Job, JudgeItemRow, JudgePostRow, LedgerRow, MinerAccuracyRow, MinerStats, OwnerRow, PageRuleRow, ReverifyRow,
     ScoopCandidateRow,
     SourceEventRow, SourceFetchRow, SourceRow, SourceTrustRow, TrustLogRow,
-    MARKET_FIELDS, AnalysisRow, FeedItem, SourceFeed,
+    DONE_LAG_MS, MARKET_FIELDS, AnalysisRow, FeedItem, SourceFeed,
 )
 
 
@@ -1348,15 +1348,15 @@ class PrismaStore:
         market = [m.get(f) for f in _MARKET_SET]
         market = [json.dumps(v) if f in _MARKET_JSON and v is not None else v
                   for f, v in zip(_MARKET_SET, market)]
-        n0 = 17
+        n0 = 16
         sets = ", ".join(f"{f} = ${n0 + i}{_MARKET_CASTS.get(f, '')}"
                          for i, f in enumerate(_MARKET_SET))
         async with self.transaction() as tx:
             n = await tx.db.execute_raw(
                 "UPDATE analysis SET status = $4, confidence = $5, summary = $6, sentiment = $7, "
                 "sentiment_score = $8, country = $9, region = $10, cost_usd = $11, error = $12, "
-                "locked_at = NULL, done_at = to_timestamp($13::double precision / 1000), "
-                "analysis_version = $14, model = $15, transport = $16, "
+                "locked_at = NULL, done_at = clock_timestamp(), "
+                "analysis_version = $13, model = $14, transport = $15, "
                 f"embedding = COALESCE(${n0 + len(_MARKET_SET)}::text::vector, embedding), "
                 f"mentioned_assets = COALESCE(ARRAY(SELECT jsonb_array_elements_text("
                 f"${n0 + len(_MARKET_SET) + 1}::jsonb)), ARRAY[]::text[]), {sets} "
@@ -1364,7 +1364,7 @@ class PrismaStore:
                 "AND attempts = $3",
                 row.subject_kind, int(row.subject_id), row.attempts, row.status, row.confidence,
                 row.summary, row.sentiment, row.sentiment_score, row.country, row.region,
-                float(row.cost_usd), row.error, row.done_ms, row.analysis_version, row.model,
+                float(row.cost_usd), row.error, row.analysis_version, row.model,
                 row.transport, *market, vec, json.dumps(list(m.get("mentioned_assets") or ())))
             if not n:
                 return False
@@ -1404,7 +1404,9 @@ class PrismaStore:
 
     async def analysis_page(self, kind, after, limit, now_ms, settled_only=True):
         args: list = [int(now_ms), bool(settled_only), int(limit)]
-        where = ["x.status = 'done'", "x.done_at IS NOT NULL"]
+        where = ["x.status = 'done'",
+                 f"x.done_at < now() - interval '{DONE_LAG_MS // 1000} seconds'",
+                 "(x.subject_kind <> 'event' OR (e.hold IS NULL AND e.publish_at <= now()))"]
         if kind is not None:
             args.append(kind)
             where.append(f"x.subject_kind = ${len(args)}")
@@ -1495,8 +1497,9 @@ class PrismaStore:
             "SELECT fi.id, fi.feed_id, fi.kind, fi.url, fi.url_norm, fi.title, fi.summary, "
             "fi.text, (extract(epoch FROM fi.published_at) * 1000)::bigint AS published_ms, "
             "(extract(epoch FROM fi.first_seen_at) * 1000)::bigint AS first_seen_ms, fi.lang, "
-            "fi.event_id, fi.claim_id, fi.extras, f.outlet, f.trust FROM feed_item fi "
-            "LEFT JOIN feed f ON f.id = fi.feed_id WHERE fi.id = $1::bigint", int(item_id))
+            "fi.event_id, fi.claim_id, fi.extras, f.outlet, f.trust, f.lang AS feed_lang "
+            "FROM feed_item fi LEFT JOIN feed f ON f.id = fi.feed_id WHERE fi.id = $1::bigint",
+            int(item_id))
         if not rows:
             return None
         r = rows[0]
@@ -1506,7 +1509,7 @@ class PrismaStore:
                         first_seen_ms=_int(r["first_seen_ms"]), lang=r["lang"],
                         event_id=r["event_id"], claim_id=_int(r["claim_id"]),
                         extras=_json(r["extras"]), outlet=r["outlet"], trust=r["trust"],
-                        id=int(r["id"]))
+                        feed_lang=r["feed_lang"], id=int(r["id"]))
 
     async def feed_item_candidates(self, since_ms, until_ms, limit):
         rows = await self.db.query_raw(
@@ -1517,6 +1520,16 @@ class PrismaStore:
             "WHERE x.subject_kind = 'feed_item' AND x.subject_id = fi.id) "
             "ORDER BY fi.first_seen_at, fi.id LIMIT $3", since_ms, until_ms, int(limit))
         return [int(r["id"]) for r in rows]
+
+    async def unlinked_feed_items(self, since_ms, after_id, limit):
+        rows = await self.db.query_raw(
+            "SELECT id, kind, url, url_norm, event_id, claim_id FROM feed_item "
+            "WHERE first_seen_at >= to_timestamp($1::double precision / 1000) "
+            "AND event_id IS NULL AND id > $2::bigint ORDER BY id LIMIT $3",
+            since_ms, int(after_id), int(limit))
+        return [FeedItem(kind=r["kind"], url=r["url"], url_norm=r["url_norm"],
+                         event_id=r["event_id"], claim_id=_int(r["claim_id"]), id=int(r["id"]))
+                for r in rows]
 
     async def link_feed_item(self, item_id, claim_id, event_id):
         await self.db.execute_raw(

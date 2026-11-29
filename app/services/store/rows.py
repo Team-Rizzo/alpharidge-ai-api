@@ -386,6 +386,9 @@ MARKET_FIELDS = (
     "is_sponsored", "credibility_flag", "staleness_flag", "detected_language",
     "mentioned_assets", "assets", "candidates", "decisions")
 EVENT, FEED_ITEM = "event", "feed_item"
+# An analysis is listed once it was saved this long ago, well past a lease and a pass, so rows
+# saved out of order are all in place before a cursor passes them.
+DONE_LAG_MS = 300_000
 
 
 @dataclass
@@ -429,7 +432,7 @@ class SourceFeed:
 
 @dataclass
 class FeedItem:
-    """An item read from a feed; outlet and trust are its feed's."""
+    """An item read from a feed; outlet, trust and feed_lang are its feed's."""
     kind: str
     url: str
     url_norm: str
@@ -445,6 +448,7 @@ class FeedItem:
     extras: dict = field(default_factory=dict)
     outlet: Optional[str] = None
     trust: Optional[float] = None
+    feed_lang: Optional[str] = None
     id: int = 0
 
 
@@ -693,7 +697,8 @@ class Store(Protocol):
     async def finish_analysis(self, row: AnalysisRow,
                               embedding: Optional[Sequence[float]] = None) -> bool:
         """Store a taken row's outcome and embedding, if the row is still running on the same
-        attempt; for an event also its summary, sentiment and embedding on the event."""
+        attempt; for an event also its summary, sentiment and embedding on the event. A store
+        with a clock stamps done_ms with the time of the save."""
     async def defer_analysis(self, kind: str, subject_id: int, attempts: int, run_ms: int,
                              error: Optional[str], count: bool = True) -> bool:
         """Back to pending at run_ms, if still running on that attempt; `count` False gives
@@ -703,7 +708,8 @@ class Store(Protocol):
     async def add_analysis_spend(self, day: date, scope: str, usd: float) -> None: ...
     async def analysis_page(self, kind: Optional[str], after: Optional[Tuple[int, str, int]],
                             limit: int, now_ms: int, settled_only: bool = True) -> List[dict]:
-        """Done analyses after the (done_ms, kind, id) cursor in that order, each as a dict of
+        """Done analyses saved more than DONE_LAG_MS ago, an event's only while it is published
+        and not held, after the (done_ms, kind, id) cursor in that order, each as a dict of
         its columns (embedding a list) with its subject: title, url, published_ms,
         first_seen_ms, lang, outlet, and an event's id, event_type, category, confidence and
         event_date. An event's url is its first claim's page once that claim has settled by
@@ -717,6 +723,9 @@ class Store(Protocol):
     async def feed_item_candidates(self, since_ms: int, until_ms: int,
                                    limit: int) -> List[int]:
         """Feed items first seen in [since_ms, until_ms] with no analysis row, oldest first."""
+    async def unlinked_feed_items(self, since_ms: int, after_id: int,
+                                  limit: int) -> List[FeedItem]:
+        """Feed items first seen since since_ms with no event, by id after after_id."""
     async def link_feed_item(self, item_id: int, claim_id: int,
                              event_id: Optional[int]) -> None: ...
     async def claims_at_urls(self, urls: Sequence[str]) -> List[ClaimRow]:

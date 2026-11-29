@@ -18,7 +18,7 @@ from app.services.store.rows import (
     ClaimHead, ClaimRow, DuplicateClaim, DuplicateEvent, EventFactRow, EventQuery, EventRecord, FeedRow,
     HotkeyStats, Job, JudgeItemRow, JudgePostRow, LedgerRow, MinerAccuracyRow, MinerStats, OwnerRow, PageRuleRow,
     ReverifyRow, ScoopCandidateRow, SourceEventRow, SourceFetchRow, SourceRow, SourceTrustRow, TrustLogRow,
-    EVENT, FEED_ITEM, MARKET_FIELDS, AnalysisRow, FeedItem, SourceFeed,
+    DONE_LAG_MS, EVENT, FEED_ITEM, MARKET_FIELDS, AnalysisRow, FeedItem, SourceFeed,
 )
 
 
@@ -1025,8 +1025,15 @@ class MemoryStore:
         self.spend_rows[(day, scope)] = self.spend_rows.get((day, scope), 0.0) + usd
 
     async def analysis_page(self, kind, after, limit, now_ms, settled_only=True):
+        def shown(r):
+            if r.subject_kind != EVENT:
+                return True
+            e = self.events.get(r.subject_id)
+            return (e is not None and e.hold is None and e.publish_ms is not None
+                    and e.publish_ms <= now_ms)
         rows = sorted((r for r in self.analysis_rows.values()
                        if r.status == "done" and r.done_ms is not None
+                       and r.done_ms < now_ms - DONE_LAG_MS and shown(r)
                        and kind in (None, r.subject_kind)
                        and (after is None or (r.done_ms, r.subject_kind, r.subject_id) > after)),
                       key=lambda r: (r.done_ms, r.subject_kind, r.subject_id))
@@ -1079,7 +1086,8 @@ class MemoryStore:
             seen.add(it.url_norm)
             row = replace(it, id=max(self.feed_items, default=0) + 1,
                           first_seen_ms=it.first_seen_ms or int(time.time() * 1000),
-                          extras=copy.deepcopy(it.extras), outlet=None, trust=None)
+                          extras=copy.deepcopy(it.extras), outlet=None, trust=None,
+                          feed_lang=None)
             self.feed_items[row.id] = row
             out.append(replace(row))
         return out
@@ -1090,7 +1098,12 @@ class MemoryStore:
             return None
         f = self.source_feeds.get(it.feed_id) if it.feed_id else None
         return replace(it, extras=copy.deepcopy(it.extras), outlet=f.outlet if f else None,
-                       trust=f.trust if f else None)
+                       trust=f.trust if f else None, feed_lang=f.lang if f else None)
+
+    async def unlinked_feed_items(self, since_ms, after_id, limit):
+        return [replace(it) for _, it in sorted(self.feed_items.items())
+                if it.id > after_id and it.event_id is None
+                and (it.first_seen_ms or 0) >= since_ms][:limit]
 
     async def feed_item_candidates(self, since_ms, until_ms, limit):
         return [it.id for it in sorted(self.feed_items.values(),

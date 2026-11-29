@@ -2,6 +2,7 @@
 side runs with STORE_TEST_DATABASE_URL set to a scratch database (the local e2e run does)."""
 
 import os
+import time
 import uuid
 from dataclasses import replace
 
@@ -519,6 +520,18 @@ async def test_a_line_left_with_rejected_claims_only_is_deleted(store):
     assert await store.get_event(live.id) is not None
 
 
+async def _backdate(store, kind, subject_id, done_ms):
+    """Set a done row's save time, as the lag before listing needs."""
+    if hasattr(store, "db"):
+        await store.db.execute_raw(
+            "UPDATE analysis SET done_at = to_timestamp($3::double precision / 1000) "
+            "WHERE subject_kind = $1 AND subject_id = $2::bigint", kind, int(subject_id),
+            done_ms)
+    else:
+        row = store.analysis_rows[(kind, subject_id)]
+        store.analysis_rows[(kind, subject_id)] = replace(row, done_ms=done_ms)
+
+
 async def test_analysis_rows_claim_finish_and_spend(store):
     from datetime import date
 
@@ -585,29 +598,42 @@ async def test_analysis_rows_claim_finish_and_spend(store):
     assert not await store.finish_analysis(done)
     got = await store.get_analysis(EVENT, rep)
     assert (got.status, got.summary, got.sentiment, got.sentiment_score, got.country,
-            got.region, got.cost_usd, got.done_ms, got.analysis_version, got.model) == (
-        "done", "Acme bought Beta.", "positive", 0.4, "US", "Ohio", 0.00024, base + 8,
-        "market:v1", "m/one")
+            got.region, got.cost_usd, got.analysis_version, got.model) == (
+        "done", "Acme bought Beta.", "positive", 0.4, "US", "Ohio", 0.00024, "market:v1",
+        "m/one")
+    now = time.time_ns() // 1_000_000
+    assert got.done_ms == (pytest.approx(now, abs=60_000) if hasattr(store, "db") else base + 8)
     assert got.market == market
     if hasattr(store, "db"):
         (r,) = await store.db.query_raw(
             "SELECT vector_dims(embedding) AS n, summary FROM events WHERE id = $1", rep)
         assert (r["n"], r["summary"]) == (384, "Acme bought Beta.")
 
-    page = [d for d in await store.analysis_page(EVENT, (base + 7, EVENT, 0), 500, base + 9)
+    assert [d for d in await store.analysis_page(EVENT, None, 500, now)
+            if d["subject_id"] == rep] == []
+    saved = now - 3_600_000 + uuid.uuid4().int % 1000
+    await _backdate(store, EVENT, rep, saved)
+    assert [d for d in await store.analysis_page(EVENT, (saved - 1, EVENT, 0), 500, now)
+            if d["subject_id"] == rep] == []
+    await store.update_event(rep, publish_ms=now - 7_200_000)
+    page = [d for d in await store.analysis_page(EVENT, (saved - 1, EVENT, 0), 500, now)
             if d["subject_id"] == rep]
     assert len(page) == 1
     d = page[0]
     assert (d["title"], d["url"], d["published_ms"], d["done_ms"], d["market_relevant"],
             d["decisions"], d["mentioned_assets"], len(d["embedding"])) == (
-        "Acme buys Beta", None, base + 1, base + 8, 0.93, market["decisions"], ["ACME"], 384)
+        "Acme buys Beta", None, now - 7_200_000, saved, 0.93, market["decisions"], ["ACME"],
+        384)
     assert d["event"]["id"] == rep and d["event"]["event_date"] == "2026-10-01"
     assert d["cost_usd"] == 0.00024
-    shown = [x for x in await store.analysis_page(EVENT, (base + 7, EVENT, 0), 500, base + 9,
+    shown = [x for x in await store.analysis_page(EVENT, (saved - 1, EVENT, 0), 500, now,
                                                   settled_only=False)
              if x["subject_id"] == rep]
     assert shown[0]["url"] == "https://a.example/x"
-    assert [x for x in await store.analysis_page(EVENT, (base + 8, EVENT, rep), 500, base + 9)
+    assert [x for x in await store.analysis_page(EVENT, (saved, EVENT, rep), 500, now)
+            if x["subject_id"] == rep] == []
+    await store.update_event(rep, hold="person")
+    assert [x for x in await store.analysis_page(EVENT, (saved - 1, EVENT, 0), 500, now)
             if x["subject_id"] == rep] == []
 
     day = date(2030, 1, 1 + uuid.uuid4().int % 28)
@@ -657,8 +683,11 @@ async def test_feed_items_one_per_page_and_their_analysis(store):
                           "done_ms": base + 9, "market": {"detected_language": "en"},
                           "analysis_version": "basic"})
     assert await store.finish_analysis(done, [0.25] * 384)
-    (d,) = [x for x in await store.analysis_page(FEED_ITEM, (base + 8, FEED_ITEM, 0), 500,
-                                                 base + 10) if x["subject_id"] == added.id]
+    now = time.time_ns() // 1_000_000
+    saved = now - 3_600_000 + uuid.uuid4().int % 1000
+    await _backdate(store, FEED_ITEM, added.id, saved)
+    (d,) = [x for x in await store.analysis_page(FEED_ITEM, (saved - 1, FEED_ITEM, 0), 500,
+                                                 now) if x["subject_id"] == added.id]
     assert (d["url"], d["title"], d["outlet"], d["lang"], d["market_relevant"],
             d["mentioned_assets"], d["event"], d["published_ms"]) == (
         url, "Acme beats", "Example News", "en", None, [], None, base)
