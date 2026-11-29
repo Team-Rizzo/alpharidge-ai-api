@@ -11,26 +11,32 @@ with ev as (
   limit 60000
 ),
 rep as (
-  select se.event_id, se.source_id, se.role, se.published_at, se.at, se.claim_id,
+  -- one report per source page of an event, its earliest; none from a blocked source
+  select distinct on (se.event_id, se.source_id, coalesce(c.source_url, ''))
+    se.event_id, se.source_id, se.role, se.published_at, se.at, se.claim_id, c.source_url page,
     case when {shown} then c.source_url end url,
     case when {shown} then left(c.payload->>'quote', 300) end quote, c.payload cp
   from source_event se join ev on ev.id = se.event_id
+  join source s on s.id = se.source_id and s.status not in ('suspended', 'banned')
   left join claim c on c.id = se.claim_id
   where se.at <= now()
+  order by se.event_id, se.source_id, coalesce(c.source_url, ''), coalesce(se.published_at, se.at), se.claim_id
 ),
 rep_agg as (
-  select event_id, json_agg(json_build_object('src', source_id, 'role', role, 'at', coalesce(published_at, at), 'url', url, 'quote', quote) order by coalesce(published_at, at), claim_id) reports
+  select event_id, json_agg(json_build_object('src', source_id, 'role', role, 'at', coalesce(published_at, at), 'url', url, 'quote', quote, '_page', page) order by coalesce(published_at, at), claim_id) reports
   from rep group by event_id
 ),
 det as (
   select distinct on (event_id) event_id, json_build_object('date', cp->>'event_date', 'facts', cp->'facts',
-      'actors', (select json_agg(json_build_object('name', a->>'name', 'role', a->>'role')) from jsonb_array_elements(case when jsonb_typeof(cp->'actors') = 'array' then cp->'actors' else '[]'::jsonb end) a)) detail
+      'actors', (select json_agg(json_build_object('name', a->>'name', 'role', a->>'role', 'id', a->>'id', 'scheme', a->>'id_scheme')) from jsonb_array_elements(case when jsonb_typeof(cp->'actors') = 'array' then cp->'actors' else '[]'::jsonb end) a)) detail
   from rep where cp is not null order by event_id, coalesce(published_at, at), claim_id
 ),
 srcs as (
   select s.id, s.host, s.domain,
     coalesce(max(t.trust), s.base_trust, 0.5) trust,
-    coalesce(sum(t.judged_firsts), 0) judged, coalesce(sum(t.confirmed_firsts), 0) confirmed
+    (select count(distinct f.event_id) from source_event f where f.source_id = s.id and f.role = 'first') judged,
+    (select count(distinct f.event_id) from source_event f join events fe on fe.id = f.event_id
+      where f.source_id = s.id and f.role = 'first' and fe.confidence = 'confirmed') confirmed
   from source s left join source_trust t on t.source_id = s.id
   where s.id in (select distinct source_id from rep)
   group by s.id
@@ -47,7 +53,9 @@ select json_build_object(
       'id', ev.id, 'title', ev.canonical_title, 'category', ev.category, 'type', ev.event_type,
       'confidence', ev.confidence, 'stage', ev.stage, 'iso2', ev.place_iso2, 'first_seen', ev.first_seen_at,
       'sentiment', ev.sentiment, 'impact', ev.impact_potential, 'summary', left(ev.summary, 400),
-      'reports', ra.reports, 'detail', dt.detail,
+      'reports', ra.reports, 'detail', dt.detail, 'official_match', ev.official_match,
+      'stages', (select json_agg(json_build_object('stage', st.stage, 'at', st.at) order by st.at)
+                 from event_stage st where st.event_id = ev.id and st.at <= now()),
       'enrichment', case when x.event_id is not null then json_build_object('summary', x.summary, 'sentiment', x.sentiment,
         'sentiment_score', x.sentiment_score, 'country', x.country, 'region', x.region) end
     ) order by ev.first_seen_at desc), '[]') from ev left join rep_agg ra on ra.event_id = ev.id left join det dt on dt.event_id = ev.id

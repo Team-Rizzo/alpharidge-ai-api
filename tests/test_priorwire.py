@@ -20,7 +20,9 @@ class Fake:
 
     async def read_only_json(self, sql, timeout_ms):
         self.calls.append(sql)
-        return {"at": "2026-11-29T00:00:00Z", "events": [{"id": 1}], "sources": [], "gaps": {}}
+        return {"at": "2026-11-29T00:00:00Z", "sources": [], "gaps": {}, "events": [{"id": 1, "reports": [
+            {"src": 1, "url": None, "_page": "https://www.prnewswire.com/news-releases/acme-301.html"},
+            {"src": 2, "url": None, "_page": "https://www.example-news.com/acme"}]}]}
 
 
 @pytest.fixture
@@ -45,7 +47,7 @@ def test_only_a_listed_server_key_gets_the_snapshot(api):
     assert client.get("/priorwire/snapshot", headers=auth("wrong")).status_code == 401
     assert client.get("/priorwire/snapshot", headers={"X-API-Key": KEY}).status_code == 401
     r = client.get("/priorwire/snapshot", headers=auth())
-    assert r.status_code == 200 and r.json()["events"] == [{"id": 1}]
+    assert r.status_code == 200 and r.json()["events"][0]["id"] == 1
     assert not store.calls[0].count("interval '30 days'")
 
 
@@ -85,3 +87,16 @@ def test_the_body_is_gzipped_json(api):
     r = client.get("/priorwire/snapshot", headers=auth())
     assert r.headers["content-encoding"] == "gzip"
     assert r.json()["at"] == "2026-11-29T00:00:00Z"
+
+
+def test_a_report_carries_its_source_kind_but_never_its_hidden_page(api):
+    client, _ = api
+    reports = client.get("/priorwire/snapshot", headers=auth()).json()["events"][0]["reports"]
+    assert [r["kind"] for r in reports] == ["press_release", "news"]
+    assert all("_page" not in r and r["url"] is None for r in reports)
+
+
+def test_reports_are_one_per_source_page_and_none_from_a_blocked_source():
+    sql = priorwire.query()
+    assert "distinct on (se.event_id, se.source_id, coalesce(c.source_url, ''))" in sql
+    assert "s.status not in ('suspended', 'banned')" in sql

@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Dict, Optional, Tuple
 
 from app import config
+from app.services import product
 
 SQL = (Path(__file__).with_name("priorwire.sql")).read_text()
 # The Free view: the same snapshot as it stood this many days ago.
@@ -34,6 +35,16 @@ def query(shift_days: int = 0, sources: Optional[str] = None) -> str:
     return sql
 
 
+def with_kinds(data: dict) -> dict:
+    """Each report's source kind (press_release, aggregator or news), read from its page, which
+    the snapshot carries only for this and never serves."""
+    for e in (data or {}).get("events") or ():
+        for r in e.get("reports") or ():
+            page = r.pop("_page", None)
+            r["kind"] = product.source_kind(page) if page else None
+    return data
+
+
 async def snapshot(store, view: str) -> bytes:
     """The view's snapshot as gzipped JSON, cached for PRIORWIRE_CACHE_S."""
     hit = _cache.get(view)
@@ -43,7 +54,7 @@ async def snapshot(store, view: str) -> bytes:
         hit = _cache.get(view)
         if hit and time.monotonic() - hit[0] < config.PRIORWIRE_CACHE_S:
             return hit[1]
-        data = await store.read_only_json(query(VIEWS[view]), TIMEOUT_MS)
+        data = with_kinds(await store.read_only_json(query(VIEWS[view]), TIMEOUT_MS))
         body = gzip.compress(json.dumps(data, separators=(",", ":")).encode(), 6)
         _cache[view] = (time.monotonic(), body)
         return body
