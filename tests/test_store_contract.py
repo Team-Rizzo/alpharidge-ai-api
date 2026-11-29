@@ -602,6 +602,7 @@ async def test_analysis_rows_claim_finish_and_spend(store):
             d["decisions"], d["mentioned_assets"], len(d["embedding"])) == (
         "Acme buys Beta", None, base + 1, base + 8, 0.93, market["decisions"], ["ACME"], 384)
     assert d["event"]["id"] == rep and d["event"]["event_date"] == "2026-10-01"
+    assert d["cost_usd"] == 0.00024
     shown = [x for x in await store.analysis_page(EVENT, (base + 7, EVENT, 0), 500, base + 9,
                                                   settled_only=False)
              if x["subject_id"] == rep]

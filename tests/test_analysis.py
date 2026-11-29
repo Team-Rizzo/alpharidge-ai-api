@@ -403,7 +403,7 @@ async def test_analysis_pages_by_cursor_with_the_documented_shape(api, on):
             "content_type", "factual_confidence", "event_type", "primary_geo",
             "market_relevant", "is_sponsored", "credibility_flag", "staleness_flag",
             "detected_language", "mentioned_assets", "assets", "candidates", "decisions",
-            "analysis_version", "model", "transport", "embedding", "event"}
+            "analysis_version", "model", "transport", "cost_usd", "embedding", "event"}
     assert set(ev_item) == want and set(feed_item) == want
     assert ev_item["event"] == {"id": settled.id, "event_type": "merger_acquisition",
                                 "category": "finance", "confidence": "reported",
@@ -413,6 +413,7 @@ async def test_analysis_pages_by_cursor_with_the_documented_shape(api, on):
     assert ev_item["mentioned_assets"] == ["ZQXS"] and len(ev_item["embedding"]) == 384
     assert ev_item["decisions"]["a0_about"]["primary"] == 1.0
     assert ev_item["candidates"][0]["symbol"] == "ZQXS"
+    assert ev_item["cost_usd"] == pytest.approx(0.0020001)
 
 
 async def test_an_event_url_shows_at_once_under_the_now_rule(api, on, monkeypatch):

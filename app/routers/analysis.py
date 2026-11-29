@@ -49,6 +49,7 @@ a client polls with it.
         "analysis_version": str | null,
         "model": str | null,
         "transport": str | null,
+        "cost_usd": float,            # what the row's calls cost, USD
         "embedding": [float] | null,  # 384 dimensions
         "event": {"id": int, "event_type": str, "category": str, "confidence": str,
                   "event_date": "YYYY-MM-DD"} | null
@@ -96,7 +97,7 @@ def item(d: dict) -> dict:
     for k in MARKET_FIELDS:
         out[k] = d.get(k)
     out["mentioned_assets"] = list(d.get("mentioned_assets") or ())
-    for k in ("analysis_version", "model", "transport", "embedding"):
+    for k in ("analysis_version", "model", "transport", "cost_usd", "embedding"):
         out[k] = d.get(k)
     out["event"] = d.get("event") if d["subject_kind"] == EVENT else None
     return out

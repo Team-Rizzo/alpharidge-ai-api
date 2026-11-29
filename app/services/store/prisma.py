@@ -1439,7 +1439,7 @@ class PrismaStore:
             d.update(subject_kind=a.subject_kind, subject_id=a.subject_id, done_ms=a.done_ms,
                      confidence=a.confidence, summary=a.summary, sentiment=a.sentiment,
                      sentiment_score=a.sentiment_score, country=a.country, region=a.region,
-                     analysis_version=a.analysis_version, model=a.model,
+                     cost_usd=a.cost_usd, analysis_version=a.analysis_version, model=a.model,
                      transport=a.transport, mentioned_assets=a.market.get("mentioned_assets") or [],
                      embedding=json.loads(r["vec"]) if r.get("vec") else None,
                      title=r.get("title"), url=r.get("url"),
