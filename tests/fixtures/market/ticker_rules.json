@@ -1,0 +1,12 @@
+{
+ "asset_files": [
+  "assets.json"
+ ],
+ "too_common": [
+  "labs"
+ ],
+ "exchanges": [
+  "TESTX",
+  "XEX(?:\\s?Alt)?"
+ ]
+}

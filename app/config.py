@@ -316,3 +316,14 @@ ENRICH = {
     "MAX_ATTEMPTS": _el("ENRICH_MAX_ATTEMPTS", 5, int),
     "RETRY_S": _el("ENRICH_RETRY_S", 300),
 }
+
+# Market analysis (app/services/market.py): the private questions, prompt and asset lists are
+# read from EL_MARKET_DATA_DIR; unset, analysis keeps to the basic fields. Events are asked
+# the market questions in CATEGORIES only, feed items in any.
+MARKET = {
+    "DATA_DIR": os.getenv("EL_MARKET_DATA_DIR", "").strip(),
+    "MAX_ASSETS": _el("MARKET_MAX_ASSETS", 12, int),
+    "BODY_CHARS": _el("MARKET_BODY_CHARS", 8000, int),
+    "MAX_TOKENS": _el("MARKET_MAX_TOKENS", 4000, int),
+    "CATEGORIES": ("finance", "technology", "politics"),
+}

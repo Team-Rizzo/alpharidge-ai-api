@@ -1,0 +1,118 @@
+{
+ "_doc": "Made-up test questions.",
+ "version": "test-1",
+ "article": {
+  "market_relevant": {
+   "type": "noul",
+   "instructions": "Test: does `article` matter?",
+   "criteria": {
+    "true": "test yes",
+    "false": "test no"
+   }
+  },
+  "sentiment": {
+   "type": "choice",
+   "instructions": "Test: which way?",
+   "options": {
+    "bullish": "test option bullish",
+    "neutral": "test option neutral",
+    "bearish": "test option bearish"
+   }
+  },
+  "impact": {
+   "type": "choice",
+   "instructions": "Test: how big?",
+   "options": {
+    "high": "test option high",
+    "low": "test option low",
+    "negligible": "test option negligible"
+   }
+  },
+  "content_type": {
+   "type": "choice",
+   "instructions": "Test: what kind?",
+   "options": {
+    "news": "test option news",
+    "other": "test option other"
+   }
+  },
+  "factual_confidence": {
+   "type": "choice",
+   "instructions": "Test: how sure?",
+   "options": {
+    "confirmed": "test option confirmed",
+    "rumor": "test option rumor"
+   }
+  },
+  "event_type": {
+   "type": "choice",
+   "instructions": "Test: what happened?",
+   "options": {
+    "deal": "test option deal",
+    "other": "test option other"
+   }
+  },
+  "primary_geo": {
+   "type": "choice",
+   "instructions": "Test: where?",
+   "options": {
+    "us": "test option us",
+    "global": "test option global"
+   }
+  },
+  "sector": {
+   "type": "choice",
+   "instructions": "Test: which sector?",
+   "options": {
+    "ALPHA": "test option ALPHA",
+    "BETA": "test option BETA"
+   }
+  },
+  "promotional": {
+   "type": "noul",
+   "instructions": "Test: an advert?",
+   "criteria": {
+    "true": "test yes",
+    "false": "test no"
+   }
+  },
+  "junk": {
+   "type": "noul",
+   "instructions": "Test: junk?",
+   "criteria": {
+    "true": "test yes",
+    "false": "test no"
+   }
+  }
+ },
+ "asset": {
+  "about": {
+   "type": "choice",
+   "instructions": "Test: is it about {asset}?",
+   "options": {
+    "primary": "test option primary",
+    "material": "test option material",
+    "passing": "test option passing",
+    "not_this": "test option not_this"
+   }
+  },
+  "direction": {
+   "type": "choice",
+   "instructions": "Test: {asset} up or down?",
+   "options": {
+    "bullish": "test option bullish",
+    "bearish": "test option bearish",
+    "neutral": "test option neutral"
+   }
+  },
+  "magnitude": {
+   "type": "choice",
+   "instructions": "Test: how much for {asset}?",
+   "options": {
+    "large": "test option large",
+    "small": "test option small",
+    "none": "test option none"
+   }
+  }
+ }
+}

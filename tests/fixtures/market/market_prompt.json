@@ -1,0 +1,52 @@
+{
+ "_doc": "Made-up test prompt.",
+ "version": "p1",
+ "system": "TEST SYSTEM",
+ "state": "TEST STATE {title} / {published}\n{body}",
+ "unknown_date": "?",
+ "header": "S:\n{state}\nQ:",
+ "question": "[{name}] {kind}: {instructions}",
+ "kinds": {
+  "noul": "yn",
+  "choice": "ch"
+ },
+ "yes_when": "Y: {text}",
+ "no_when": "N: {text}",
+ "option": "- {key}: {text}",
+ "noul_description": "p yes",
+ "schema_name": "test_schema",
+ "questions_key": "answers",
+ "fields": {
+  "summary": {
+   "type": "string"
+  },
+  "sentiment": {
+   "type": "object",
+   "additionalProperties": false,
+   "properties": {
+    "label": {
+     "type": "string"
+    },
+    "score": {
+     "type": "number"
+    }
+   },
+   "required": [
+    "label",
+    "score"
+   ]
+  },
+  "country": {
+   "type": [
+    "string",
+    "null"
+   ]
+  },
+  "region": {
+   "type": [
+    "string",
+    "null"
+   ]
+  }
+ }
+}

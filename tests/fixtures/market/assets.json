@@ -1,0 +1,39 @@
+[
+ {
+  "symbol": "ZQXS",
+  "name": "Zorquix Systems",
+  "asset_class": "equity",
+  "yahoo_ticker": "ZQXS",
+  "sector": "Tech",
+  "unique_identifiers": [
+   "zorquix systems",
+   "zorquix"
+  ],
+  "case_sensitive_identifiers": [
+   "ZQXS"
+  ]
+ },
+ {
+  "symbol": "WVLB",
+  "name": "Wavelet Labs",
+  "asset_class": "equity",
+  "yahoo_ticker": "WVLB",
+  "sector": "Tech",
+  "unique_identifiers": [
+   "wavelet labs",
+   "labs"
+  ],
+  "case_sensitive_identifiers": []
+ },
+ {
+  "symbol": "PLMC",
+  "name": "Plumcoin",
+  "asset_class": "crypto",
+  "yahoo_ticker": null,
+  "sector": null,
+  "unique_identifiers": [
+   "plumcoin"
+  ],
+  "case_sensitive_identifiers": []
+ }
+]
