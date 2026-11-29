@@ -12,8 +12,9 @@ from fastapi import HTTPException, Request
 from app.config import EVENT_LANE
 
 # Per-IP token buckets: rate per second and burst.
-# "priorwire" is per server key, not per IP.
-RATES = {"public": (5, 30), "claims": (2, 20), "signed": (20, 600), "priorwire": (0.2, 10)}
+# The "priorwire" buckets are per server key, not per IP.
+RATES = {"public": (5, 30), "claims": (2, 20), "signed": (20, 600), "priorwire": (0.2, 10),
+         "priorwire_search": (5, 50)}
 RATE_MAX_CLIENTS = 10000
 
 

@@ -1376,6 +1376,26 @@ class PrismaStore:
         value = next(iter(rows[0].values())) if rows else None
         return json.loads(value) if isinstance(value, str) else value
 
+    async def similar_events(self, event_id, vector, limit, now_ms):
+        target = ("(SELECT embedding FROM events WHERE id = $2)" if vector is None
+                  else "$2::text::vector")
+        rows = await self.db.query_raw(
+            "SELECT e.id, e.canonical_title, e.category, e.event_type, e.confidence, e.stage, "
+            "e.first_seen_at, x.country, x.sentiment_score, "
+            f"e.embedding <=> {target} AS distance FROM events e "
+            "LEFT JOIN event_enrichment x ON x.event_id = e.id AND x.status = 'done' "
+            "WHERE e.embedding IS NOT NULL AND e.confidence IN ('confirmed', 'reported') "
+            "AND e.hold IS NULL AND e.publish_at <= to_timestamp($1 / 1000.0) "
+            "AND e.id IS DISTINCT FROM $3 "
+            f"ORDER BY e.embedding <=> {target} LIMIT $4",
+            now_ms, event_id if vector is None else "[" + ",".join(
+                repr(float(v)) for v in vector) + "]", event_id, int(limit))
+        return [{"id": r["id"], "title": r["canonical_title"], "category": r["category"],
+                 "type": r["event_type"], "confidence": r["confidence"], "stage": r["stage"],
+                 "first_seen": r["first_seen_at"], "country": r["country"],
+                 "sentiment_score": r["sentiment_score"],
+                 "distance": round(float(r["distance"]), 4)} for r in rows]
+
     async def enrich_spend(self, day):
         rows = await self.db.query_raw(
             "SELECT usd FROM enrichment_spend WHERE day = $1::date", day.isoformat())

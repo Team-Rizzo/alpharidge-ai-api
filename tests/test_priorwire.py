@@ -100,3 +100,58 @@ def test_reports_are_one_per_source_page_and_none_from_a_blocked_source():
     sql = priorwire.query()
     assert "distinct on (se.event_id, se.source_id, coalesce(c.source_url, ''))" in sql
     assert "s.status not in ('suspended', 'banned')" in sql
+
+
+class Searcher(Fake):
+    async def similar_events(self, event_id, vector, limit, now_ms):
+        self.calls.append((event_id, vector, limit))
+        return [{"id": 7, "title": "Acme buys Beta", "distance": 0.12}]
+
+
+@pytest.fixture
+def search(monkeypatch, api):
+    client, _ = api
+    store = Searcher()
+    client.app.dependency_overrides[get_store] = lambda: store
+    return client, store
+
+
+def test_similar_takes_an_event_or_a_text_and_a_server_key(search):
+    client, store = search
+    assert client.get("/priorwire/similar?event_id=5").status_code == 401
+    for bad in ("", "?event_id=5&q=acme", "?q=%20"):
+        assert client.get("/priorwire/similar" + bad, headers=auth()).status_code == 400
+    r = client.get("/priorwire/similar?event_id=5&limit=500", headers=auth())
+    assert r.status_code == 200 and r.json()["items"][0]["id"] == 7
+    assert store.calls == [(5, None, 50)]
+
+
+def test_a_text_search_is_refused_while_enrichment_is_off(search, monkeypatch):
+    client, store = search
+    monkeypatch.setattr(config, "ENRICH_KEY", "")
+    r = client.get("/priorwire/similar?q=acme%20deal", headers=auth())
+    assert r.status_code == 503 and r.json()["detail"] == "search_off" and not store.calls
+
+
+def test_a_text_search_embeds_the_query_and_counts_its_cost(search, monkeypatch):
+    client, store = search
+    spent = []
+
+    class Router:
+        async def embed(self, body, prompt_max):
+            assert body["input"] == "acme deal"
+            return [0.1] * 384, 0.00001
+
+    async def no(self, now_ms):
+        return False
+
+    async def add(self, now_ms, usd):
+        spent.append(usd)
+
+    from app.services import enrich
+    monkeypatch.setattr(config, "ENRICH_KEY", "k")
+    monkeypatch.setattr(priorwire, "_router", Router())
+    monkeypatch.setattr(enrich.Spend, "over", no)
+    monkeypatch.setattr(enrich.Spend, "add", add)
+    r = client.get("/priorwire/similar?q=acme%20deal", headers=auth())
+    assert r.status_code == 200 and store.calls[0][1] == [0.1] * 384 and spent == [0.00001]

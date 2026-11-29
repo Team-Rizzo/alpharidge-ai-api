@@ -653,3 +653,6 @@ class Store(Protocol):
     async def add_enrich_spend(self, day: date, usd: float) -> None: ...
     async def read_only_json(self, sql: str, timeout_ms: int):
         """The one value `sql` selects, run read only and cut off after timeout_ms."""
+    async def similar_events(self, event_id: Optional[int], vector: Optional[list],
+                             limit: int, now_ms: int) -> List[dict]:
+        """The published events nearest an event's embedding, or `vector`, closest first."""

@@ -1014,3 +1014,6 @@ class MemoryStore:
 
     async def read_only_json(self, sql, timeout_ms):
         raise NotImplementedError("SQL needs Postgres")
+
+    async def similar_events(self, event_id, vector, limit, now_ms):
+        raise NotImplementedError("vector search needs Postgres")

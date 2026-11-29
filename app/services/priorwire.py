@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Dict, Optional, Tuple
 
 from app import config
-from app.services import product
+from app.services import enrich, product
 
 SQL = (Path(__file__).with_name("priorwire.sql")).read_text()
 # The Free view: the same snapshot as it stood this many days ago.
@@ -58,3 +58,30 @@ async def snapshot(store, view: str) -> bytes:
         body = gzip.compress(json.dumps(data, separators=(",", ":")).encode(), 6)
         _cache[view] = (time.monotonic(), body)
         return body
+
+
+QUERY_MAX = 300
+SIMILAR_MAX = 50
+_router = None
+
+
+async def similar(store, event_id: Optional[int], q: Optional[str], limit: int,
+                  now_ms: int) -> list:
+    """Published events nearest an event, or a text query embedded as enrichment embeds an
+    event; a query's cost counts toward the enrichment spend."""
+    global _router
+    vector = None
+    if q is not None:
+        if not enrich.enabled():
+            raise LookupError("search_off")
+        if await enrich.Spend(store).over(now_ms):
+            raise LookupError("search_paused")
+        _router = _router or enrich.make_router()
+        s = config.ENRICH
+        vector, cost = await _router.embed(
+            {"model": s["EMBED_MODEL"], "input": q[:QUERY_MAX],
+             "provider": {"allow_fallbacks": False,
+                          "max_price": {"prompt": s["EMBED_MAX_PROMPT"]}}},
+            s["EMBED_MAX_PROMPT"])
+        await enrich.Spend(store).add(now_ms, cost)
+    return await store.similar_events(event_id, vector, max(1, min(limit, SIMILAR_MAX)), now_ms)
