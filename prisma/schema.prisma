@@ -1487,8 +1487,7 @@ model ReverifyPull {
   @@map("reverify_pull")
 }
 
-/// Summary, sentiment and place of a published event, filled by the enrichment worker. Summary,
-/// sentiment label and embedding go to the event's own columns.
+/// Event enrichment before the analysis table; no longer written.
 model EventEnrichment {
   eventId        Int       @id @map("event_id")
   status         String    @default("pending")
@@ -1509,11 +1508,116 @@ model EventEnrichment {
   @@map("event_enrichment")
 }
 
-/// Enrichment spend per UTC day, from each call's reported cost.
+/// Enrichment spend per UTC day before analysis_spend; no longer written.
 model EnrichmentSpend {
   day   DateTime @id @db.Date
   usd   Float    @default(0)
   calls Int      @default(0)
 
   @@map("enrichment_spend")
+}
+
+/// A feed the scraper polls. Also unique on (kind, COALESCE(url, handle)), an index Prisma
+/// can't express (the analysis_hub migration).
+model Feed {
+  id           Int        @id @default(autoincrement())
+  kind         String
+  url          String?
+  handle       String?
+  outlet       String
+  category     String?
+  trust        Float?
+  lang         String?
+  enabled      Boolean    @default(true)
+  lastPolledAt DateTime?  @map("last_polled_at") @db.Timestamptz(3)
+  error        String?
+  createdAt    DateTime   @default(now()) @map("created_at") @db.Timestamptz(3)
+  items        FeedItem[]
+
+  @@map("feed")
+}
+
+/// An item read from a feed, one per normalised URL (app/services/feeds.py).
+model FeedItem {
+  id          BigInt    @id @default(autoincrement())
+  feedId      Int?      @map("feed_id")
+  kind        String
+  url         String
+  urlNorm     String    @unique @map("url_norm")
+  title       String?
+  summary     String?
+  text        String?
+  publishedAt DateTime? @map("published_at") @db.Timestamptz(3)
+  firstSeenAt DateTime  @default(now()) @map("first_seen_at") @db.Timestamptz(3)
+  lang        String?
+  eventId     Int?      @map("event_id")
+  claimId     BigInt?   @map("claim_id")
+  extras      Json?     @db.JsonB
+  createdAt   DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  feed        Feed?     @relation(fields: [feedId], references: [id], onDelete: SetNull)
+
+  @@index([firstSeenAt], name: "idx_feed_item_first_seen")
+  @@index([publishedAt], name: "idx_feed_item_published")
+  @@index([eventId], name: "idx_feed_item_event")
+  @@map("feed_item")
+}
+
+/// The analysis of a published event or a feed item (app/services/enrich.py): the work row,
+/// summary, sentiment, place and embedding, and the market fields when they were asked.
+/// The HNSW index on embedding and the partial index on done rows are hand-written SQL.
+model Analysis {
+  subjectKind           String                      @map("subject_kind")
+  subjectId             BigInt                      @map("subject_id")
+  status                String                      @default("pending")
+  backfill              Boolean                     @default(false)
+  attempts              Int                         @default(0)
+  runAt                 DateTime                    @default(now()) @map("run_at") @db.Timestamptz(3)
+  lockedAt              DateTime?                   @map("locked_at") @db.Timestamptz(3)
+  costUsd               Float                       @default(0) @map("cost_usd")
+  error                 String?
+  createdAt             DateTime                    @default(now()) @map("created_at") @db.Timestamptz(3)
+  doneAt                DateTime?                   @map("done_at") @db.Timestamptz(3)
+  confidence            String?
+  summary               String?
+  sentiment             String?
+  sentimentScore        Float?                      @map("sentiment_score")
+  country               String?
+  region                String?
+  embedding             Unsupported("vector(384)")?
+  marketSentiment       String?                     @map("market_sentiment")
+  overallSentimentScore Float?                      @map("overall_sentiment_score")
+  sectorSymbol          String?                     @map("sector_symbol")
+  sectorId              Int?                        @map("sector_id")
+  impactLevel           String?                     @map("impact_level")
+  contentType           String?                     @map("content_type")
+  factualConfidence     String?                     @map("factual_confidence")
+  eventType             String?                     @map("event_type")
+  primaryGeo            String?                     @map("primary_geo")
+  marketRelevant        Float?                      @map("market_relevant")
+  isSponsored           Boolean?                    @map("is_sponsored")
+  credibilityFlag       String?                     @map("credibility_flag")
+  stalenessFlag         String?                     @map("staleness_flag")
+  detectedLanguage      String?                     @map("detected_language")
+  mentionedAssets       String[]                    @default([]) @map("mentioned_assets")
+  assets                Json?                       @db.JsonB
+  candidates            Json?                       @db.JsonB
+  decisions             Json?                       @db.JsonB
+  analysisVersion       String?                     @map("analysis_version")
+  model                 String?
+  transport             String?
+
+  @@id([subjectKind, subjectId])
+  @@index([subjectKind, status, backfill, runAt], name: "idx_analysis_due")
+  @@map("analysis")
+}
+
+/// Analysis spend per UTC day and scope (event, feed), from each call's reported cost.
+model AnalysisSpend {
+  day   DateTime @db.Date
+  scope String
+  usd   Float    @default(0)
+  calls Int      @default(0)
+
+  @@id([day, scope])
+  @@map("analysis_spend")
 }
