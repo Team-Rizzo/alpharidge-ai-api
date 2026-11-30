@@ -178,11 +178,18 @@ EVENT_LANE = {
     # finds none of the types for is unclear (TYPE_CHECK); a passed claim the judge gives
     # another type is judged again as it (RETYPE_ON_PASS); names meet in other forms, and a
     # match result needs both sides and meets by both on the day (NAME_FORMS); a match result
-    # that gives both sides meets only an event with both on the day (TWO_SIDED).
+    # that gives both sides meets only an event with both on the day (TWO_SIDED); names meet
+    # without a leading country or government, plain words or a generational tail (NAME_FOLD);
+    # a claim meets events of related types a day either side (SIBLING_TYPES); the post-fetch
+    # check reads names by those forms, and by initials the page writes after a name
+    # (PAGE_FORMS).
     "TYPE_CHECK_FROM_MS": _el("TYPE_CHECK_FROM_MS", 1_794_826_597_000, int),
     "RETYPE_ON_PASS_FROM_MS": _el("RETYPE_ON_PASS_FROM_MS", 0, int),
     "NAME_FORMS_FROM_MS": _el("NAME_FORMS_FROM_MS", 0, int),
     "TWO_SIDED_FROM_MS": _el("TWO_SIDED_FROM_MS", 0, int),
+    "NAME_FOLD_FROM_MS": _el("NAME_FOLD_FROM_MS", 0, int),
+    "SIBLING_TYPES_FROM_MS": _el("SIBLING_TYPES_FROM_MS", 0, int),
+    "PAGE_FORMS_FROM_MS": _el("PAGE_FORMS_FROM_MS", 0, int),
     # The least judge confidence in "none of the types" that makes a passed claim unclear.
     "TYPE_NONE_MIN": _el("TYPE_NONE_MIN", 0.5),
     # Paid claims from one host and type in an hour and in a day past which the operator is

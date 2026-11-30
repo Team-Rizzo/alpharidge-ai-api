@@ -696,13 +696,14 @@ class PrismaStore:
             "ORDER BY id LIMIT 1", fingerprint, json.dumps(list(keys)))
         return _event_from(rows[0]) if rows else None
 
-    async def event_candidates(self, date_lo, date_hi, actor_keys, event_type, event_date):
+    async def event_candidates(self, date_lo, date_hi, actor_keys, event_types, event_date):
         rows = await self.db.query_raw(
             f"SELECT {_EVENT_COLS} FROM events WHERE event_date BETWEEN $1::date AND $2::date "
             "AND ((entities -> 'keys') ?| ARRAY(SELECT jsonb_array_elements_text($3::jsonb)) "
-            "OR (event_type = $4 AND event_date BETWEEN $5::date - 1 AND $5::date + 1))",
-            date_lo.isoformat(), date_hi.isoformat(), json.dumps(list(actor_keys)), event_type,
-            event_date.isoformat())
+            "OR (event_type = ANY($4::text[]) "
+            "AND event_date BETWEEN $5::date - 1 AND $5::date + 1))",
+            date_lo.isoformat(), date_hi.isoformat(), json.dumps(list(actor_keys)),
+            list(event_types), event_date.isoformat())
         return [_event_from(r) for r in rows]
 
     async def add_event(self, rec):

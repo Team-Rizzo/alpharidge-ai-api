@@ -442,3 +442,95 @@ async def test_without_the_start_both_sides_find_any_game_of_one(entities):
     assert (n.state, n.event_id) == ("known", first.id)
     near = await novelty.near_events(store, Claim(**later), entities, PlaceIndex(), (), NOW_MS)
     assert [e.id for e in near] == [first.id]
+
+
+@pytest.fixture
+def fold(monkeypatch):
+    for rule in (novelty.NAME_FOLD, novelty.SIBLING_TYPES):
+        monkeypatch.setitem(novelty.EVENT_LANE, rule, 1)
+
+
+def _tech(event_type, name, role, day=0):
+    return _event(event_type, [name], role, day=day, category="technology")
+
+
+async def test_a_country_government_or_plain_word_never_splits_a_name(entities, fold):
+    store = MemoryStore()
+    first = await index(store, Claim(**_tech("security_incident", "Ministry for Rail and Roads",
+                                             "company")), entities)
+    for name in ("Britain's Ministry for Rail and Roads",
+                 "UK government Ministry for Rail and Roads",
+                 "The British government's Ministry for Rail and Roads",
+                 "Ministry of Rail and Roads"):
+        n = await _decide(store, _tech("security_incident", name, "company"), entities)
+        assert (n.state, n.event_id) == ("known", first.id), name
+    # A country is kept when one word is left.
+    store = MemoryStore()
+    await index(store, Claim(**_tech("outage", "Japan Airlines", "provider")), entities)
+    assert (await _decide(store, _tech("outage", "Airlines", "provider"),
+                          entities)).state == "new"
+    store = MemoryStore()
+    await index(store, Claim(**_event("transfer", ["Jalen Brooks"], "player")), entities)
+    assert (await _decide(store, _event("transfer", ["Jalen Brooks Jr."], "player"),
+                          entities)).state == "known"
+
+
+async def test_initials_meet_only_where_a_name_writes_them(entities, fold):
+    store = MemoryStore()
+    short = await index(store, Claim(**_tech("security_incident", "MRR", "company")), entities)
+    assert (await _decide(store, _tech("security_incident", "Ministry for Rail and Roads",
+                                       "company"), entities)).state == "new"
+    n = await _decide(store, _tech("security_incident",
+                                   "The UK's Ministry for Rail and Roads (MRR)", "company"),
+                      entities)
+    assert (n.state, n.event_id) == ("known", short.id)
+    # Two names written in full that share only their initials stay apart.
+    store = MemoryStore()
+    await index(store, Claim(**_tech("outage", "Marble Rock Restaurants (MRR)", "provider")),
+                entities)
+    assert (await _decide(store, _tech("outage", "Ministry for Rail and Roads (MRR)",
+                                       "provider"), entities)).state == "new"
+
+
+async def test_a_country_that_leaves_two_words_or_keys_the_type_is_kept(entities, fold):
+    store = MemoryStore()
+    await index(store, Claim(**_tech("outage", "Rail Signals", "provider")), entities)
+    assert (await _decide(store, _tech("outage", "Hungary's Rail Signals", "provider"),
+                          entities)).state == "new"
+    ours, theirs = ["name:hungarys foreign exchange reserves"], ["name:foreign exchange reserves"]
+    assert novelty._folds_meet(ours, theirs)
+    assert not novelty._folds_meet(ours, theirs, countries=False)
+
+
+async def test_a_related_type_a_day_off_is_the_same_event(entities, fold, monkeypatch):
+    store = MemoryStore()
+    first = await index(store, Claim(**_tech("security_incident", "Ministry for Rail and Roads",
+                                             "company")), entities)
+    later = _tech("outage", "Britain's Ministry of Rail and Roads", "provider", day=1)
+    n = await _decide(store, later, entities)
+    assert (n.state, n.event_id) == ("known", first.id)
+    assert (await _decide(store, _tech("outage", "Ministry of Rail and Roads", "provider",
+                                       day=3), entities)).state == "new"
+    monkeypatch.setitem(novelty.EVENT_LANE, novelty.SIBLING_TYPES, 0)
+    assert (await _decide(store, later, entities)).state == "new"
+
+
+async def test_without_the_starts_folded_names_stay_apart(entities):
+    store = MemoryStore()
+    await index(store, Claim(**_tech("security_incident", "Ministry for Rail and Roads",
+                                     "company")), entities)
+    assert (await _decide(store, _tech("security_incident", "Ministry of Rail and Roads",
+                                       "company"), entities)).state == "new"
+
+
+async def test_contrastive_reads_initials_the_page_writes(entities):
+    store = MemoryStore()
+    ev = await index(store, Claim(**_tech("security_incident", "MRR", "company")), entities)
+    cands = [store.events[ev.id]]
+    page = ("The Ministry for Rail and Roads (MRR) said a cyber attack took its booking "
+            "systems offline.")
+    own = ["The Ministry for Rail and Roads"]
+    assert novelty.contrastive(page, cands, own) is None
+    assert novelty.contrastive(page, cands, own, forms=True) == ev.id
+    page = "The Ministry for Rail and Roads said MRR staff saw a cyber attack."
+    assert novelty.contrastive(page, cands, own, forms=True) is None

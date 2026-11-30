@@ -564,12 +564,12 @@ class MemoryStore:
         return next((replace(e) for e in self.events.values()
                      if e.identity_key in keys or e.fingerprint == fingerprint), None)
 
-    async def event_candidates(self, date_lo, date_hi, actor_keys, event_type, event_date):
+    async def event_candidates(self, date_lo, date_hi, actor_keys, event_types, event_date):
         keys = set(actor_keys)
         return [replace(e) for e in self.events.values()
                 if date_lo <= e.event_date <= date_hi
                 and (keys & set(e.actor_keys)
-                     or (e.event_type == event_type
+                     or (e.event_type in event_types
                          and abs((e.event_date - event_date).days) <= 1))]
 
     async def add_event(self, rec):

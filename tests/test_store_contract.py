@@ -699,3 +699,18 @@ async def test_feed_items_one_per_page_and_their_analysis(store):
     assert (d["url"], d["title"], d["outlet"], d["lang"], d["market_relevant"],
             d["mentioned_assets"], d["event"], d["published_ms"]) == (
         url, "Acme beats", "Example News", "en", None, [], None, base)
+
+
+async def test_event_candidates_take_any_of_the_types_a_day_either_side(store):
+    from datetime import date, timedelta
+    day = date(2026, 10, 13)
+    out = await _event(store, "reported", "outage")
+    inc = await _event(store, "reported", "security_incident")
+    lo, hi = day - timedelta(days=5), day + timedelta(days=5)
+    got = {e.id for e in await store.event_candidates(lo, hi, ["name:nothing-shared"],
+                                                      ["outage"], day + timedelta(days=1))}
+    assert out.id in got and inc.id not in got
+    got = {e.id for e in await store.event_candidates(
+        lo, hi, ["name:nothing-shared"], ["outage", "security_incident"], day)}
+    assert {out.id, inc.id} <= got
+    assert not await store.event_candidates(lo, hi, [], ["outage"], day + timedelta(days=2))

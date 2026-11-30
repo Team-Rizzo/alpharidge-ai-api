@@ -423,7 +423,8 @@ class Verifier:
             near = await self._near(store, claim, row, now_ms) if near is None else near
             hit = await _aside(novelty.contrastive, page.text,
                                [e for e in near if e.id != row.event_id],
-                               novelty.subject_names(claim, self.index()))
+                               novelty.subject_names(claim, self.index()),
+                               novelty.on(novelty.PAGE_FORMS, now_ms))
             ev = await store.get_event(hit) if hit is not None else None
             if ev is not None:
                 contrastive = True

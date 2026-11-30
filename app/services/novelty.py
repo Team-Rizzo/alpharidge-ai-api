@@ -79,9 +79,12 @@ _NAME_TAILS = ("jr", "sr", "ii", "iii", "iv")
 _CLUB_WORDS = ("fc", "cf", "sc", "afc", "ac", "rc", "cd", "ud", "sv", "fk", "bk", "club")
 _CLUB_COMMON = ("city", "united", "town", "county", "athletic", "rovers", "real", "sporting",
                 "state", "saint", "san", "new", "north", "south", "east", "west")
+_GOVERNMENT = ("government", "governments", "govt")
 # When each newer rule starts (EVENT_LANE keys).
 TYPE_CHECK, RETYPE_ON_PASS, NAME_FORMS, BOTH_SIDES = (
     "TYPE_CHECK_FROM_MS", "RETYPE_ON_PASS_FROM_MS", "NAME_FORMS_FROM_MS", "TWO_SIDED_FROM_MS")
+NAME_FOLD, SIBLING_TYPES, PAGE_FORMS = (
+    "NAME_FOLD_FROM_MS", "SIBLING_TYPES_FROM_MS", "PAGE_FORMS_FROM_MS")
 
 
 KNOWN, NEW = "known", "new"
@@ -117,6 +120,8 @@ class Identity:
     sides: Tuple[frozenset, ...] = ()
     # The folded names the claim gives a person subject, as written.
     people: Tuple[str, ...] = ()
+    # The subject without its ALSO_SUBJECT slot.
+    main: frozenset = frozenset()
 
 
 def compute_event_fingerprint(event_type: str, event_date: date, window_days: int,
@@ -165,6 +170,8 @@ def identity(claim: Claim, entities: EntityIndex, places: PlaceIndex,
             elif a.role in roles:
                 claimed.add(cik)
     subject = subject_keys(claim, entities) | verified
+    also = ALSO_SUBJECT.get(claim.event_type.value)
+    main = subject - slot_keys(claim, also, entities) if also else subject
     keys |= subject
     same = SAME_SLOTS.get(claim.event_type.value)
     if same:
@@ -190,7 +197,7 @@ def identity(claim: Claim, entities: EntityIndex, places: PlaceIndex,
     return Identity(claim.event_type, spec.category.value, spec.group, frozenset(keys),
                     tuple(ids), names, frozenset(subject or keys), place_key, fp,
                     hard_key(claim.hard_id), frozenset(claimed), claim.event_date, tuple(sides),
-                    tuple(p for p in people if p))
+                    tuple(p for p in people if p), frozenset(main or subject or keys))
 
 
 def on(rule: str, now_ms: int) -> bool:
@@ -391,6 +398,52 @@ def _forms(name: str) -> Set[str]:
     return out
 
 
+def _country(words: Sequence[str]) -> int:
+    """How many leading words name a country as a possessive ("uks"), or before a government
+    word ("uk government"); a country that starts a name ("japan airlines") is kept."""
+    for n in (3, 2, 1):
+        head = " ".join(words[:n])
+        if len(words) > n + 1 and (head.endswith("s") and head[:-1] in _COUNTRIES
+                                   or head in _COUNTRIES and words[n] in _GOVERNMENT):
+            return n
+    return 0
+
+
+def _fold(name: str, countries: bool = True) -> List[str]:
+    """A folded name's words without a generational tail, a leading country or government
+    ("uks", "uk government", "british governments") where three words are left, or plain
+    words. `countries` false keeps the country, for types a country keys."""
+    words = _bare(name)
+    n = _country(words) if countries else 0
+    if n and words[n] in _GOVERNMENT or not n and len(words) > 3 and words[1] in _GOVERNMENT:
+        n += 1 if n else 2
+    if len(words) - n >= 3:
+        words = words[n:]
+    return [w for w in words if w not in _PLAIN] or words
+
+
+def _folds(name: str, countries: bool = True) -> Set[str]:
+    """A name's fold, and with initials written after it ("federal aviation administration
+    faa") the name and the initials apart."""
+    words = _fold(name, countries)
+    out = {" ".join(words)}
+    if len(words) >= 3 and len(words[-1]) >= 2 and words[-1] == _initials(words[:-1]):
+        out |= {" ".join(words[:-1]), words[-1]}
+    return out
+
+
+def _folds_meet(ours: Iterable[str], theirs: Iterable[str], countries: bool = True) -> bool:
+    """Folds are shared; initials alone ("mcd") never join two subjects both written in
+    full."""
+    def forms(keys):
+        return {f for n in _key_names(keys) for f in _folds(n, countries)}
+    a, b = forms(ours), forms(theirs)
+    shared = a & b
+    if any(" " in f for f in shared):
+        return True
+    return bool(shared) and not (any(" " in f for f in a) and any(" " in f for f in b))
+
+
 def _all_forms(names: Iterable[str]) -> Set[str]:
     return {f for n in names for f in _forms(n)}
 
@@ -469,11 +522,12 @@ def _one_team(ident: Identity, cand: EventRecord) -> bool:
 
 
 def _matches(ident: Identity, cand: EventRecord, subject: Optional[frozenset] = None,
-             rules: bool = False, sides: bool = False) -> bool:
+             rules: bool = False, sides: bool = False, fold: bool = False) -> bool:
     """Same type group, same main subject and a matching place. Under the newer rules the
     subject also meets by another form of its name (and a person by surname), and a
     two-sided event needs both sides on the day. `sides`: a claim that gives both sides
-    needs both on the day, unless the event names only one of them."""
+    needs both on the day, unless the event names only one of them. `fold`: names also meet
+    by their folds."""
     spec = TYPE_SPEC.get(_type(cand.event_type))
     if spec is None:
         return False
@@ -484,6 +538,10 @@ def _matches(ident: Identity, cand: EventRecord, subject: Optional[frozenset] = 
     if rules and not meets:
         meets = (_names_meet(subject, cand.subject_keys)
                  or _surname_meets(ident.people, cand.subject_keys))
+    if fold and not meets:
+        meets = _folds_meet(ident.main if subject is ident.subject else subject,
+                            cand.subject_keys,
+                            TYPE_SPEC[ident.event_type].place_level == "none")
     return (_group_ok(ident, spec) and meets
             and places_match(ident.place_key, cand.place_key) and not _apart(ident, cand))
 
@@ -576,6 +634,7 @@ async def decide(store: Store, claim: Claim, entities: EntityIndex, places: Plac
     it is matched by identity only."""
     ident = identity(claim, entities, places, filer)
     rules, sides = on(NAME_FORMS, now_ms), on(BOTH_SIDES, now_ms)
+    fold = on(NAME_FOLD, now_ms)
 
     def known(ev: EventRecord, cands=(), prize: bool = True) -> Novelty:
         ids = [c.id for c in cands]
@@ -609,11 +668,11 @@ async def decide(store: Store, claim: Claim, entities: EntityIndex, places: Plac
             return Novelty(KNOWN, None, None, "unsupported")
         return await rival(hit, known(hit, [hit]))
 
-    found = await _candidates(store, claim, ident)
+    found = await _candidates(store, claim, ident, on(SIBLING_TYPES, now_ms))
     cands = [c.id for c in found]
 
     # Identity first, then a re-worded copy by its figures; known events win over open lines.
-    matched = ([c for c in found if _matches(ident, c, rules=rules, sides=sides)]
+    matched = ([c for c in found if _matches(ident, c, rules=rules, sides=sides, fold=fold)]
                or [c for c in found if _same_numbers(ident, claim, c)])
     if matched:
         ev = max(matched, key=lambda c: (c.confidence != "line", -c.id))
@@ -639,12 +698,24 @@ async def contests(store: Store, claim: Claim, ev: EventRecord, entities: Entity
                               for c in held)
 
 
-async def _candidates(store: Store, claim: Claim, ident: Identity) -> List[EventRecord]:
+def siblings(event_type: EventType) -> List[str]:
+    """The type and the types of its related groups."""
+    group = TYPE_SPEC[event_type].group
+    return [event_type.value, *(t.value for t, s in TYPE_SPEC.items()
+                                if t is not event_type and s.group != group
+                                and ((group, s.group) in RELATED_GROUPS
+                                     or (s.group, group) in RELATED_GROUPS))]
+
+
+async def _candidates(store: Store, claim: Claim, ident: Identity,
+                      related: bool = False) -> List[EventRecord]:
+    """Events sharing a key inside the window, and of the type (`related`: or a related
+    one) a day either side."""
     window = _window(claim)
     return await store.event_candidates(
         claim.event_date - window, claim.event_date + window,
         sorted(ident.actor_keys | ident.claimed),
-        claim.event_type.value, claim.event_date)
+        siblings(claim.event_type) if related else [claim.event_type.value], claim.event_date)
 
 
 async def near_events(store: Store, claim: Claim, entities: EntityIndex, places: PlaceIndex,
@@ -730,12 +801,24 @@ async def apply(store: Store, row: ClaimRow, entities: EntityIndex, places: Plac
 
 # Post-fetch contrastive check.
 
+def _written_as(text: str, a: str, b: str) -> bool:
+    """The page writes one name with the other as its initials after it ("Federal Aviation
+    Administration (FAA)")."""
+    for full, short in ((a, b), (b, a)):
+        words = _fold(full)
+        if " " not in short and len(short) >= 2 and short == _initials(words) and _has(
+                text, f"{full} {short}"):
+            return True
+    return False
+
+
 def contrastive(page_text: str, candidates: Iterable[EventRecord],
-                own: Iterable[str] = ()) -> Optional[int]:
+                own: Iterable[str] = (), forms: bool = False) -> Optional[int]:
     """A candidate the page itself names (its subject or hard ID) along with its type.
 
     `own` is the claim's subject names: when the page names one of them and none overlaps the
-    candidate's subject, the page is about a different event."""
+    candidate's subject, the page is about a different event. `forms`: names also overlap by
+    their folds, or when the page writes one as the other's initials."""
     text = f" {normalize_name(page_text)} "
     raw = (page_text or "").lower()
     mine = [n for n in (normalize_name(o) for o in own if o) if _has(text, n)]
@@ -748,6 +831,8 @@ def contrastive(page_text: str, candidates: Iterable[EventRecord],
                    if k.startswith("name:") and len(k) > len("name:") + 1]
         named = any(_has(text, s) for s in subject)
         if named and mine and not any(_has(f" {m} ", s) or _has(f" {s} ", m)
+                                      or forms and (_folds_meet([f"name:{m}"], [f"name:{s}"])
+                                                    or _written_as(text, m, s))
                                       for m in mine for s in subject):
             named = False
         if ev.identity_key:
