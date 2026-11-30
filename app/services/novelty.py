@@ -80,6 +80,8 @@ _CLUB_WORDS = ("fc", "cf", "sc", "afc", "ac", "rc", "cd", "ud", "sv", "fk", "bk"
 _CLUB_COMMON = ("city", "united", "town", "county", "athletic", "rovers", "real", "sporting",
                 "state", "saint", "san", "new", "north", "south", "east", "west")
 _GOVERNMENT = ("government", "governments", "govt")
+# Groups whose subject is several parties, one shared party of which is not the same event.
+FOLD_SKIP = frozenset({"partnership"})
 # When each newer rule starts (EVENT_LANE keys).
 TYPE_CHECK, RETYPE_ON_PASS, NAME_FORMS, BOTH_SIDES = (
     "TYPE_CHECK_FROM_MS", "RETYPE_ON_PASS_FROM_MS", "NAME_FORMS_FROM_MS", "TWO_SIDED_FROM_MS")
@@ -538,7 +540,7 @@ def _matches(ident: Identity, cand: EventRecord, subject: Optional[frozenset] = 
     if rules and not meets:
         meets = (_names_meet(subject, cand.subject_keys)
                  or _surname_meets(ident.people, cand.subject_keys))
-    if fold and not meets:
+    if fold and not meets and FOLD_SKIP.isdisjoint((ident.group, spec.group)):
         meets = _folds_meet(ident.main if subject is ident.subject else subject,
                             cand.subject_keys,
                             TYPE_SPEC[ident.event_type].place_level == "none")

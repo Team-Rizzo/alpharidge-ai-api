@@ -534,3 +534,7 @@ async def test_contrastive_reads_initials_the_page_writes(entities):
     assert novelty.contrastive(page, cands, own, forms=True) == ev.id
     page = "The Ministry for Rail and Roads said MRR staff saw a cyber attack."
     assert novelty.contrastive(page, cands, own, forms=True) is None
+
+
+def test_a_partnership_does_not_meet_by_a_folded_shared_party():
+    assert "partnership" in novelty.FOLD_SKIP
