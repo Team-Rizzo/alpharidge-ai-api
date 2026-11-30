@@ -298,6 +298,9 @@ ANALYSIS_KEYS: dict[str, str] = {h.strip().lower(): n.strip() for n, _, h in
 # product API) or "now".
 PRIORWIRE_SOURCES = _el("PRIORWIRE_SOURCES", "settle", str)
 PRIORWIRE_CACHE_S = _el("PRIORWIRE_CACHE_S", 60)
+# The earlier article pipeline's database: a snapshot window before this API's first event also
+# carries its events (app/services/priorwire_legacy.sql). Empty: none.
+PRIORWIRE_LEGACY_DATABASE_URL = os.getenv("PRIORWIRE_LEGACY_DATABASE_URL", "").strip()
 
 
 # Event enrichment (app/services/enrich.py): off until EL_ENRICH_OPENROUTER_KEY is set, a key

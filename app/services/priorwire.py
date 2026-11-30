@@ -19,6 +19,7 @@ from app.services import enrich, novelty, product
 from app.services.entities import normalize_name
 
 SQL = (Path(__file__).with_name("priorwire.sql")).read_text()
+LEGACY_SQL = (Path(__file__).with_name("priorwire_legacy.sql")).read_text()
 # The Free view: the same snapshot as it stood this many days ago.
 VIEWS = {"live": 0, "free": 30}
 TIMEOUT_MS = 90_000
@@ -71,6 +72,54 @@ def query(shift_days: int = 0, sources: Optional[str] = None,
     return sql
 
 
+def _ts(t: datetime) -> str:
+    return f"'{t.astimezone(timezone.utc).isoformat()}'::timestamptz"
+
+
+def legacy_query(span: Tuple[datetime, datetime], v4_start: datetime) -> str:
+    """The older pipeline's events in `span`, before this API's first event."""
+    since, until = span
+    return (LEGACY_SQL.replace("{since}", _ts(since)).replace("{until}", _ts(until))
+            .replace("{v4_start}", _ts(v4_start)))
+
+
+_legacy_db = None
+_legacy_lock = asyncio.Lock()
+
+
+async def _legacy_json(sql: str, timeout_ms: int):
+    global _legacy_db
+    from prisma import Prisma
+
+    async with _legacy_lock:
+        if _legacy_db is None:
+            db = Prisma(datasource={"url": config.PRIORWIRE_LEGACY_DATABASE_URL})
+            await db.connect()
+            _legacy_db = db
+    async with _legacy_db.tx(timeout=timedelta(milliseconds=timeout_ms + 5_000)) as tx:
+        await tx.execute_raw("SET TRANSACTION READ ONLY")
+        await tx.execute_raw(f"SET LOCAL statement_timeout = {int(timeout_ms)}")
+        rows = await tx.query_raw(sql)
+    value = next(iter(rows[0].values())) if rows else None
+    return json.loads(value) if isinstance(value, str) else value
+
+
+async def with_legacy(data: dict, span: Tuple[datetime, datetime], fetch=None) -> dict:
+    """A window's snapshot plus the older pipeline's events in it, when it starts before this
+    API's first event: marked "pipeline": "legacy", with their sources."""
+    first = (data.get("gaps") or {}).get("first_event")
+    if not first or not config.PRIORWIRE_LEGACY_DATABASE_URL:
+        return data
+    v4_start = datetime.fromisoformat(str(first).replace("Z", "+00:00"))
+    if span[0] >= v4_start:
+        return data
+    old = await (fetch or _legacy_json)(legacy_query(span, v4_start), TIMEOUT_MS) or {}
+    data["events"] = (data.get("events") or []) + (old.get("events") or [])
+    data["sources"] = (data.get("sources") or []) + (old.get("sources") or [])
+    data["legacy"] = {"events": len(old.get("events") or []), "before": first}
+    return data
+
+
 def _entity(entities, a: dict) -> Optional[dict]:
     try:
         actor = Actor(id=a.get("id") or a.get("name"), id_scheme=a.get("scheme") or "other",
@@ -116,7 +165,8 @@ async def snapshot(store, view: str, entities=None,
     """The view's snapshot as gzipped JSON, cached for PRIORWIRE_CACHE_S; a window's is not
     cached."""
     if span:
-        data = annotate(await store.read_only_json(query(span=span), TIMEOUT_MS), entities)
+        data = await with_legacy(await store.read_only_json(query(span=span), TIMEOUT_MS), span)
+        data = annotate(data, entities)
         return gzip.compress(json.dumps(data, separators=(",", ":")).encode(), 6)
     hit = _cache.get(view)
     if hit and time.monotonic() - hit[0] < config.PRIORWIRE_CACHE_S:

@@ -215,3 +215,41 @@ def test_a_party_carries_the_id_of_the_actor_it_names():
                         "enrichment": {"parties": [{"name": "Acme Inc"}, {"name": "Gamma"}]}}]}
     parties = priorwire.annotate(data)["events"][0]["enrichment"]["parties"]
     assert [p["actor_id"] for p in parties] == ["cik:1", None]
+
+
+def _span(a, b):
+    return priorwire.window(a, b)
+
+
+def test_a_window_before_the_first_event_carries_the_older_pipelines_events(monkeypatch):
+    import asyncio
+    monkeypatch.setattr(config, "PRIORWIRE_LEGACY_DATABASE_URL", "postgresql://old")
+    sqls = []
+
+    async def fetch(sql, timeout_ms):
+        sqls.append(sql)
+        return {"events": [{"id": 1000000007, "pipeline": "legacy"}], "sources": [{"id": 1000000001}]}
+
+    data = {"events": [{"id": 3}], "sources": [{"id": 1}], "gaps": {"first_event": "2026-11-11T17:31:14Z"}}
+    out = asyncio.run(priorwire.with_legacy(data, _span("2026-11-11T12:00:00Z", "2026-11-11T18:00:00Z"), fetch))
+    assert [e["id"] for e in out["events"]] == [3, 1000000007]
+    assert [s["id"] for s in out["sources"]] == [1, 1000000001]
+    assert out["legacy"] == {"events": 1, "before": "2026-11-11T17:31:14Z"}
+    assert "n.published >= '2026-11-11T12:00:00+00:00'::timestamptz" in sqls[0]
+    assert "e.first_seen_at < '2026-11-11T17:31:14+00:00'::timestamptz" in sqls[0]
+    assert "{since}" not in sqls[0] and "{v4_start}" not in sqls[0]
+
+
+def test_no_older_events_after_the_first_event_or_without_the_database(monkeypatch):
+    import asyncio
+
+    async def fetch(sql, timeout_ms):
+        raise AssertionError("not read")
+
+    data = {"events": [], "sources": [], "gaps": {"first_event": "2026-11-11T17:31:14Z"}}
+    late = _span("2026-11-12T00:00:00Z", "2026-11-12T06:00:00Z")
+    early = _span("2026-08-01T00:00:00Z", "2026-08-01T06:00:00Z")
+    monkeypatch.setattr(config, "PRIORWIRE_LEGACY_DATABASE_URL", "postgresql://old")
+    assert "legacy" not in asyncio.run(priorwire.with_legacy(dict(data), late, fetch))
+    monkeypatch.setattr(config, "PRIORWIRE_LEGACY_DATABASE_URL", "")
+    assert "legacy" not in asyncio.run(priorwire.with_legacy(dict(data), early, fetch))

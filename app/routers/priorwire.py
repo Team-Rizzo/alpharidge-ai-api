@@ -47,7 +47,8 @@ async def snapshot(view: str = "live", since: Optional[str] = None,
                    until: Optional[str] = None, who: str = Depends(keyed("priorwire")),
                    store: Store = Depends(get_store), entities=Depends(get_entities)):
     """The last 7 days' snapshot, or with `since` and `until` (ISO, at most a day apart) the
-    same object for the events first seen in that window."""
+    same object for the events first seen in that window; a window before the first event
+    also carries the older pipeline's events of it (app/services/priorwire_legacy.sql)."""
     if view not in priorwire.VIEWS:
         raise HTTPException(status_code=400, detail="bad_view")
     try:
