@@ -1051,7 +1051,7 @@ class MemoryStore:
                      confidence=r.confidence, summary=r.summary, sentiment=r.sentiment,
                      sentiment_score=r.sentiment_score, country=r.country, region=r.region,
                      locality=r.locality, site=r.site, place_kind=r.place_kind,
-                     cost_usd=r.cost_usd, analysis_version=r.analysis_version, model=r.model, transport=r.transport,
+                     parties=copy.deepcopy(r.parties), cost_usd=r.cost_usd, analysis_version=r.analysis_version, model=r.model, transport=r.transport,
                      embedding=self.analysis_vectors.get((r.subject_kind, r.subject_id)),
                      mentioned_assets=list(r.market.get("mentioned_assets") or ()),
                      url=None, title=None, published_ms=None, first_seen_ms=None,

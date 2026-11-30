@@ -207,3 +207,11 @@ def test_a_window_needs_both_ends_at_most_a_day_apart(api):
 def test_the_default_window_is_the_last_seven_days():
     sql = priorwire.query()
     assert "e.first_seen_at > now() - interval '7 days' and e.first_seen_at <= now()" in sql
+
+
+def test_a_party_carries_the_id_of_the_actor_it_names():
+    data = {"events": [{"detail": {"actors": [{"name": "Acme Inc.", "id": "cik:1"},
+                                              {"name": "Beta", "id": "Beta"}]},
+                        "enrichment": {"parties": [{"name": "Acme Inc"}, {"name": "Gamma"}]}}]}
+    parties = priorwire.annotate(data)["events"][0]["enrichment"]["parties"]
+    assert [p["actor_id"] for p in parties] == ["cik:1", None]

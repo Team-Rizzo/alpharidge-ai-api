@@ -465,7 +465,7 @@ def enrichment_json(row: Optional[AnalysisRow]) -> Optional[dict]:
             "sentiment": ({"label": row.sentiment, "score": row.sentiment_score}
                           if row.sentiment else None),
             "country": row.country, "region": row.region, "locality": row.locality,
-            "site": row.site, "place_kind": row.place_kind}
+            "site": row.site, "place_kind": row.place_kind, "parties": row.parties}
 
 
 def visible(ev: Optional[EventRecord], now_ms: int, include_unverified: bool = False) -> bool:

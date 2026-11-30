@@ -80,6 +80,17 @@ PLACE = {"locality": {**_TEXT, "description": "The most specific named populated
                         "description": "event: the place is where the event physically "
                         "happens; organization: the event is not tied to a place and it is "
                         "where the main subject is based; null when unknown."}}
+_PARTY = {"type": "object", "additionalProperties": False,
+          "required": ["name", "role", "country", "region", "locality"],
+          "properties": {"name": {"type": "string"}, "role": {"type": "string"},
+                         "country": _TEXT, "region": _TEXT, "locality": _TEXT}}
+PLACE["parties"] = {"type": "array", "items": _PARTY, "description": (
+    "When the event is between two or more named parties, each one (at most 6), else []: the "
+    "name as written; role one of acquirer, target, investor, investee, imposer, regulator, "
+    "regulated, plaintiff, defendant, supplier, customer, from_club, to_club, attacker, "
+    "victim, partner, team, party, player; country (ISO 3166-1 alpha-2), region and locality "
+    "where it is based, only when the text says so or its name does, never from what you know "
+    "of it.")}
 _PROMPT_KEYS = ("version", "system", "state", "unknown_date", "header", "question", "kinds",
                 "yes_when", "no_when", "option", "noul_description", "schema_name",
                 "questions_key", "fields")

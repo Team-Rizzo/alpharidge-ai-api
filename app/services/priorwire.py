@@ -15,7 +15,8 @@ from typing import Dict, Optional, Tuple
 from alpharidge_ai.schema import Actor
 
 from app import config
-from app.services import enrich, product
+from app.services import enrich, novelty, product
+from app.services.entities import normalize_name
 
 SQL = (Path(__file__).with_name("priorwire.sql")).read_text()
 # The Free view: the same snapshot as it stood this many days ago.
@@ -83,14 +84,31 @@ def _entity(entities, a: dict) -> Optional[dict]:
 
 def annotate(data: dict, entities=None) -> dict:
     """Each report's source kind (press_release, aggregator or news), read from its page, which
-    the snapshot carries only for this and never serves; each actor's linked entity, if any."""
+    the snapshot carries only for this and never serves; each actor's linked entity, if any;
+    each enrichment party's actor (its id), when it names one."""
     for e in (data or {}).get("events") or ():
         for r in e.get("reports") or ():
             page = r.pop("_page", None)
             r["kind"] = product.source_kind(page) if page else None
-        for a in (e.get("detail") or {}).get("actors") or ():
+        actors = (e.get("detail") or {}).get("actors") or ()
+        for a in actors:
             a["entity"] = _entity(entities, a)
+        for p in (e.get("enrichment") or {}).get("parties") or ():
+            p["actor_id"] = _actor(actors, p.get("name"))
     return data
+
+
+def _actor(actors, name) -> Optional[str]:
+    """The id of the actor a party's name names, as written or folded."""
+    if not name:
+        return None
+    key = normalize_name(name)
+    for a in actors:
+        n = a.get("name") or a.get("id")
+        if n and (normalize_name(n) == key or novelty._folds_meet([f"name:{key}"],
+                                                                  [f"name:{normalize_name(n)}"])):
+            return a.get("id") or n
+    return None
 
 
 async def snapshot(store, view: str, entities=None,

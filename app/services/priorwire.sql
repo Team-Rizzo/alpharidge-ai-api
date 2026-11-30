@@ -74,7 +74,7 @@ select json_build_object(
                  from event_stage st where st.event_id = ev.id and st.at <= now()),
       'enrichment', case when x.subject_id is not null then json_build_object('summary', x.summary, 'sentiment', x.sentiment,
         'sentiment_score', x.sentiment_score, 'country', x.country, 'region', x.region,
-        'locality', x.locality, 'site', x.site, 'place_kind', x.place_kind) end,
+        'locality', x.locality, 'site', x.site, 'place_kind', x.place_kind, 'parties', x.parties) end,
       'analysis', case when x.market_relevant is not null then {market} end, 'tier', 'verified'
     ) order by ev.first_seen_at desc), '[]') from ev left join rep_agg ra on ra.event_id = ev.id left join det dt on dt.event_id = ev.id
       left join analysis x on x.subject_kind = 'event' and x.subject_id = ev.id and x.status = 'done'),
@@ -155,10 +155,13 @@ select json_build_object(
                     count(country) filter (where subject_kind = 'event') country,
                     count(region) filter (where subject_kind = 'event') region,
                     count(locality) filter (where subject_kind = 'event') locality,
+                    -- events with at least two placed parties
+                    count(*) filter (where subject_kind = 'event' and (select count(*) from jsonb_array_elements(coalesce(parties, '[]')) p
+                      where p->>'country' is not null) >= 2) parties,
                     count(market_relevant) filter (where subject_kind = 'event') market,
                     count(*) filter (where subject_kind = 'feed_item') feed from analysis where status = 'done')
       select json_build_object('summary', count(summary), 'sentiment', count(sentiment), 'embedding', count(embedding),
-        'done', min(a.done), 'country', min(a.country), 'region', min(a.region), 'locality', min(a.locality), 'market', min(a.market), 'feed', min(a.feed))
+        'done', min(a.done), 'country', min(a.country), 'region', min(a.region), 'locality', min(a.locality), 'parties', min(a.parties), 'market', min(a.market), 'feed', min(a.feed))
       from events, a),
     'penalties', (select json_build_object('wrong', count(wrong), 'strikes', count(*) filter (where strike is true)) from claim),
     'sports7', (select json_build_object('n', count(*), 'sporty', count(*) filter (where lower(c.source_url) ~

@@ -29,6 +29,8 @@ saved again, so it comes once more after the cursor.
         "locality": str | null,       # city, town or district
         "site": str | null,
         "place_kind": "event" | "organization" | null,
+        "parties": [{"name", "role", "side": "from" | "to" | "peer" | "subject",
+                     "country", "region", "locality"}] | null,
         "market_sentiment": str | null,
         "overall_sentiment_score": float | null,
         "sector_symbol": str | null,
@@ -98,7 +100,7 @@ def item(d: dict) -> dict:
            "published_at": iso(d["published_ms"]), "first_seen_at": iso(d["first_seen_ms"]),
            "done_at": iso(d["done_ms"]), "lang": d["lang"]}
     for k in ("confidence", "summary", "sentiment", "sentiment_score", "country", "region",
-              "locality", "site", "place_kind"):
+              "locality", "site", "place_kind", "parties"):
         out[k] = d[k]
     for k in MARKET_FIELDS:
         out[k] = d.get(k)

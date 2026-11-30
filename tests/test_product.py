@@ -97,7 +97,7 @@ async def test_detail_serves_enrichment(api):
     assert client.get(f"/events/{eid}", headers=KEY).json()["enrichment"] == {
         "summary": "Acme bought Beta.", "sentiment": None, "country": "US",
         "region": "Delaware", "locality": "Wilmington", "site": None,
-        "place_kind": "organization"}
+        "place_kind": "organization", "parties": None}
 
 
 @pytest.mark.usefixtures("scoops_on")

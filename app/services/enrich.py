@@ -50,11 +50,25 @@ REFUSED_WAIT_S = 1800
 # Refusals with no answered call in between for this long raise one alarm.
 REFUSED_ALARM_S = 3600
 
+# The place fields beyond country and region, and the kinds of place.
+PLACE = ("locality", "site", "place_kind")
+PLACE_KINDS = ("event", "organization")
+# A party's role, and its end of the relation: from (acquirer) and to (target), peers, or a
+# subject that is neither end (a transferred player).
+PARTY_ROLES = {
+    "acquirer": "from", "target": "to", "investor": "from", "investee": "to",
+    "imposer": "from", "regulator": "from", "regulated": "to", "plaintiff": "from",
+    "defendant": "to", "supplier": "from", "customer": "to", "from_club": "from",
+    "to_club": "to", "attacker": "from", "victim": "to", "partner": "peer", "team": "peer",
+    "party": "peer", "player": "subject"}
+PARTIES_MAX = 6
+
 SYSTEM = (
     "You enrich one news event from the page text. Reply with JSON only: "
     '{"summary": str, "sentiment": {"label": "positive"|"negative"|"neutral"|"mixed", '
     '"score": float}, "country": str|null, "region": str|null, "locality": str|null, "site": str|null, '
-    '"place_kind": "event"|"organization"|null}. '
+    '"place_kind": "event"|"organization"|null, "parties": [{"name": str, "role": str, '
+    '"country": str|null, "region": str|null, "locality": str|null}]}. '
     "summary: 1-2 factual sentences on what happened, who, and when, from the page only. "
     "sentiment: tone of the event for its main subject, score -1 to 1. "
     "country: ISO 3166-1 alpha-2 of the country where the event happens: where the company, "
@@ -69,10 +83,12 @@ SYSTEM = (
     "and locality are one place. place_kind: \"event\" when that place is where the event "
     "physically happens (a fire, match, election, strike, outage), \"organization\" when the "
     "event is not tied to a place and it is where the main subject is based (earnings, launch, "
-    "executive change), null when unknown.")
-# The place fields beyond country and region, and the kinds of place.
-PLACE = ("locality", "site", "place_kind")
-PLACE_KINDS = ("event", "organization")
+    "executive change), null when unknown. "
+    "parties: when the event is between two or more named parties (companies, governments, "
+    "bodies, clubs, people), each one, at most 6, else []. name as the page writes it; role "
+    "one of " + ", ".join(sorted(PARTY_ROLES)) + "; country, region and locality where that "
+    "party is based, with the same rules as above, only when the page says so or the name "
+    "itself says so (\"the German finance ministry\"), never from what you know of it.")
 
 
 class CallFailed(Exception):
@@ -206,7 +222,7 @@ def _price() -> dict:
 
 
 def chat_body(s: Subject) -> dict:
-    return {"model": config.ENRICH["MODEL"], "temperature": 0, "max_tokens": 400,
+    return {"model": config.ENRICH["MODEL"], "temperature": 0, "max_tokens": 600,
             "messages": [{"role": "system", "content": SYSTEM},
                          {"role": "user", "content": "\n".join(page_state(s))}],
             "reasoning": {"effort": "minimal"}, "response_format": {"type": "json_object"},
@@ -258,7 +274,36 @@ def parse(out: dict) -> dict:
     kind = out.get("place_kind")
     place["place_kind"] = kind if kind in PLACE_KINDS and country else None
     return {"summary": summary or None, "sentiment": label, "score": score,
-            "country": country, "region": region or None, **place}
+            "country": country, "region": region or None, **place,
+            "parties": parties(out.get("parties"))}
+
+
+def _iso2(v) -> Optional[str]:
+    v = v.strip().upper() if isinstance(v, str) else None
+    return v if v and re.fullmatch(r"[A-Z]{2}", v) else None
+
+
+def _words(v) -> Optional[str]:
+    return " ".join(v.split())[:100] or None if isinstance(v, str) else None
+
+
+def parties(raw) -> Optional[list]:
+    """At most PARTIES_MAX named parties with a known role, each once, and its side; a place
+    part only under a country; None for fewer than two."""
+    out, seen = [], set()
+    for p in raw if isinstance(raw, list) else ():
+        name = _words(p.get("name")) if isinstance(p, dict) else None
+        if not name or name.lower() in seen:
+            continue
+        seen.add(name.lower())
+        role = p.get("role") if p.get("role") in PARTY_ROLES else "party"
+        country = _iso2(p.get("country"))
+        out.append({"name": name, "role": role, "side": PARTY_ROLES[role], "country": country,
+                    "region": _words(p.get("region")) if country else None,
+                    "locality": _words(p.get("locality")) if country else None})
+        if len(out) == PARTIES_MAX:
+            break
+    return out if len(out) >= 2 else None
 
 
 # Which events and feed items
@@ -530,7 +575,7 @@ async def enrich_one(store: Store, router: Router, spend: Spend, row: AnalysisRo
     done = replace(row, status=DONE, confidence=ev.confidence if ev is not None else None,
                    summary=out["summary"], sentiment=out["sentiment"],
                    sentiment_score=out["score"], country=out["country"], region=out["region"],
-                   **{f: out[f] for f in PLACE},
+                   **{f: out[f] for f in PLACE}, parties=out["parties"],
                    cost_usd=row.cost_usd + cost, error=error, done_ms=now_ms, market=fields,
                    analysis_version=version, model=c["MODEL"], transport="chat")
     if not await store.finish_analysis(done, vec):

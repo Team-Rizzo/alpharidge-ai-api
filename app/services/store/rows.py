@@ -410,6 +410,7 @@ class AnalysisRow:
     locality: Optional[str] = None
     site: Optional[str] = None
     place_kind: Optional[str] = None
+    parties: Optional[list] = None
     cost_usd: float = 0.0
     error: Optional[str] = None
     done_ms: Optional[int] = None

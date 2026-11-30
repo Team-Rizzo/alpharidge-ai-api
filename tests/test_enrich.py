@@ -184,6 +184,23 @@ def test_parse_keeps_a_place_only_with_a_country():
     assert enrich.parse(_luna(place_kind="city"))["place_kind"] is None
 
 
+def test_parties_keep_a_known_role_its_side_and_a_place_only_under_a_country():
+    got = enrich.parties([
+        {"name": " Acme  Inc ", "role": "acquirer", "country": "us", "region": "Ohio",
+         "locality": "Akron"},
+        {"name": "Beta GmbH", "role": "buyer", "country": None, "region": "Bavaria"},
+        {"name": "acme inc", "role": "target"}, "junk", {"role": "partner"}])
+    assert got == [
+        {"name": "Acme Inc", "role": "acquirer", "side": "from", "country": "US",
+         "region": "Ohio", "locality": "Akron"},
+        {"name": "Beta GmbH", "role": "party", "side": "peer", "country": None,
+         "region": None, "locality": None}]
+    assert enrich.parties([{"name": "Acme", "role": "target"}]) is None
+    many = [{"name": f"P{i}", "role": "partner"} for i in range(9)]
+    assert len(enrich.parties(many)) == enrich.PARTIES_MAX
+    assert enrich.parse({**_luna(), "parties": many})["parties"][0]["side"] == "peer"
+
+
 def test_prompt_nulls_country_for_several_countries():
     assert "two or more countries" in enrich.SYSTEM and "not where the" in enrich.SYSTEM
 
@@ -193,7 +210,8 @@ def test_parse_drops_malformed_fields():
                         "country": "USA", "region": "Ohio", "locality": "Akron",
                         "site": "Plant 2", "place_kind": "event"})
     assert got == {"summary": "A b", "sentiment": None, "score": None, "country": None,
-                   "region": None, "locality": None, "site": None, "place_kind": None}
+                   "region": None, "locality": None, "site": None, "place_kind": None,
+                   "parties": None}
     assert enrich.parse({"sentiment": {"label": "negative", "score": -3}})["score"] == -1.0
 
 
@@ -221,7 +239,7 @@ async def test_enriches_an_event_with_pinned_capped_requests(on):
     assert product.enrichment_json(row) == {
         "summary": "Acme bought Beta on 1 Nov.", "sentiment": {"label": "positive", "score": 0.5},
         "country": "US", "region": "California", "locality": "San Jose", "site": None,
-        "place_kind": "organization"}
+        "place_kind": "organization", "parties": None}
 
     assert await _run(store, on) == 0
     assert len(on.calls("completions")) == 1
