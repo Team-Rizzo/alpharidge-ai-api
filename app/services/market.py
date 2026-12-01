@@ -5,10 +5,10 @@ Everything worded is private and read from EL_MARKET_DATA_DIR: the questions
 (questions.json), the system prompt and how the state and questions are rendered
 (market_prompt.json), the asset lists and ticker rules (ticker_rules.json and the files it
 names) and the sector ids (sectors.json). With the folder unset, or a file missing, unreadable
-or malformed, one warning is logged and analysis keeps to the basic fields. Equity names from a
-company profile table join the candidates when EL_MARKET_PROFILE_DATABASE_URL is set, read
-in a read-only transaction when the worker starts and every EL_MARKET_PROFILE_REFRESH_S (0:
-never again); without them, or when the read fails, the lists alone are used.
+or malformed, one warning is logged and analysis keeps to the basic fields. Equity names in
+company_profile.json in the same folder join the candidates; it is read again whenever its
+modified time changes, so a new file needs no restart. A missing file is no names; an
+unreadable one keeps the names last read.
 
 A yes/no ("noul") question is answered with one probability, a choice question with a
 distribution over its options. With any article answer missing (or a choice with no option
@@ -24,7 +24,7 @@ import json
 import logging
 import re
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Dict, List, Optional, Sequence, Tuple
 
@@ -219,50 +219,52 @@ def get() -> Optional[MarketData]:
 def reset() -> None:
     _loaded.clear()
     _warned.clear()
+    _profile_mtime.clear()
 
 
 # Company profiles
 
-PROFILE_SQL = (
-    "SELECT ticker, company_name, sector FROM company_profile "
-    "WHERE company_name IS NOT NULL AND ticker ~ '^[A-Z][A-Z0-9.\\-]{0,6}$'")
-PROFILE_TIMEOUT_MS = 30_000
+PROFILE_FILE = "company_profile.json"
 _warned: set = set()
+_profile_mtime: Dict[str, Optional[float]] = {}
 
 
-async def fetch_profiles(url: str) -> List[tuple]:
-    """(ticker, company name, sector) rows, read in a read-only transaction."""
-    from prisma import Prisma
-
-    db = Prisma(datasource={"url": url})
-    await db.connect()
-    try:
-        async with db.tx(timeout=timedelta(milliseconds=PROFILE_TIMEOUT_MS + 5_000)) as tx:
-            await tx.execute_raw("SET TRANSACTION READ ONLY")
-            await tx.execute_raw(f"SET LOCAL statement_timeout = {PROFILE_TIMEOUT_MS}")
-            rows = await tx.query_raw(PROFILE_SQL)
-    finally:
-        await db.disconnect()
-    return [(str(r["ticker"]), str(r["company_name"]), r.get("sector")) for r in rows]
+def read_profiles(path: Path) -> List[tuple]:
+    """(ticker, company name, sector) rows from a JSON list of {ticker, company_name, sector}."""
+    rows = json.loads(path.read_text())
+    if not isinstance(rows, list):
+        raise ValueError("not a list")
+    return [(str(r["ticker"]), str(r["company_name"]), r.get("sector")) for r in rows
+            if isinstance(r, dict) and r.get("ticker") and r.get("company_name")]
 
 
 async def refresh_profiles() -> int:
-    """Rebuild the candidate index with the profile table's names; returns how many were
-    read. Any failure keeps the index as it was, with one warning."""
-    url = config.MARKET["PROFILE_DATABASE_URL"]
+    """Rebuild the candidate index when the profile file's modified time changes; returns how
+    many names the index holds. A missing file is no names; a failed read keeps the index as it
+    was, with one warning."""
     data = get()
-    if not url or data is None:
+    folder = config.MARKET["DATA_DIR"]
+    if data is None:
         return 0
+    path = Path(folder) / PROFILE_FILE
     try:
-        rows = await fetch_profiles(url)
+        mtime = path.stat().st_mtime
+    except OSError:
+        mtime = None
+    if folder in _profile_mtime and _profile_mtime[folder] == mtime:
+        return data.profiles
+    try:
+        rows = await asyncio.to_thread(read_profiles, path) if mtime is not None else []
         finder = await asyncio.to_thread(Finder, data.lists, data.too_common, data.exchanges,
                                          rows)
     except Exception as e:
         if "profiles" not in _warned:
             _warned.add("profiles")
-            logger.warning(f"[MARKET] company profiles unavailable ({type(e).__name__}): "
-                           f"asset lists only")
-        return 0
+            logger.warning(f"[MARKET] {PROFILE_FILE} unusable ({type(e).__name__}): "
+                           f"keeping {data.profiles} company profiles")
+        return data.profiles
+    _profile_mtime[folder] = mtime
+    _warned.discard("profiles")
     data.finder, data.profiles = finder, len(rows)
     logger.info(f"[MARKET] {len(rows)} company profiles, {len(finder.by_symbol)} assets")
     return len(rows)

@@ -4,7 +4,7 @@ A match is only a candidate: the market questions then say whether the text real
 that asset. Exchange-qualified tickers ("(EXCH: XYZ)") are candidates too, named by the
 ticker alone when the lists do not know them. The lists, the words too common to match on and
 the exchange prefixes come from the market data folder (app/services/market.py), and further
-equity names, when set, from a company profile table read only (EL_MARKET_PROFILE_DATABASE_URL).
+equity names, when set, from the market data folder's company_profile.json.
 """
 
 from __future__ import annotations

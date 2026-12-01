@@ -345,8 +345,4 @@ MARKET = {
     "BODY_CHARS": _el("MARKET_BODY_CHARS", 8000, int),
     "MAX_TOKENS": _el("MARKET_MAX_TOKENS", 4000, int),
     "CATEGORIES": ("finance", "technology", "politics"),
-    # A database with a company_profile table (ticker, company_name, sector) whose names join
-    # the candidates, read only; empty for the asset lists alone.
-    "PROFILE_DATABASE_URL": os.getenv("EL_MARKET_PROFILE_DATABASE_URL", "").strip(),
-    "PROFILE_REFRESH_S": _el("MARKET_PROFILE_REFRESH_S", 0),
 }

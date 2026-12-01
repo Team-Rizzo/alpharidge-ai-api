@@ -264,7 +264,7 @@ Do not roll back once `QUALITY_FROM` is set (above). The writer goes first and i
   ```bash
   .venv/bin/python scripts/enrich_backfill.py --apply
   ```
-- **Settings**, all off by default: `EL_MARKET_DATA_DIR` (the private market data folder), `EL_MARKET_PROFILE_DATABASE_URL` (read once at start; `EL_MARKET_PROFILE_REFRESH_S` to read it again), `EL_FEED_DAILY_USD` and `ANALYSIS_KEYS` (`name:sha256hex`, as for PriorWire). `EL_FEED_SETTLE_S` (2100) is how old a feed item must be before it is queued; keep it longer than the scraper's cycle.
+- **Settings**, all off by default: `EL_MARKET_DATA_DIR` (the private market data folder; its `company_profile.json` is read again whenever the file changes, and a missing file means no profile names), `EL_FEED_DAILY_USD` and `ANALYSIS_KEYS` (`name:sha256hex`, as for PriorWire). `EL_FEED_SETTLE_S` (2100) is how old a feed item must be before it is queued; keep it longer than the scraper's cycle.
 - **Feed writer role** for the scraper's `V4_FEED_DATABASE_URL`; seed `feed` with an owner connection:
   ```sql
   GRANT SELECT ON feed TO feed_writer;

@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import uuid
 from dataclasses import replace
 from datetime import date
@@ -302,28 +303,37 @@ def test_company_profiles_add_names_the_lists_lack():
     assert data.profiles == 5 and data.finder.by_symbol["PLNX"].asset_class == "equity"
 
 
-async def test_profiles_refresh_and_a_failed_read_keeps_the_lists(on, monkeypatch):
+async def test_the_profile_file_is_read_again_when_it_changes(on, monkeypatch, tmp_path):
+    for f in os.listdir(FIXTURES):
+        if f.endswith(".json"):
+            shutil.copy(os.path.join(FIXTURES, f), tmp_path / f)
+    monkeypatch.setitem(config.MARKET, "DATA_DIR", str(tmp_path))
     warned = []
     monkeypatch.setattr(market.logger, "warning", warned.append)
+    profile = tmp_path / market.PROFILE_FILE
     assert await market.refresh_profiles() == 0
-    monkeypatch.setitem(config.MARKET, "PROFILE_DATABASE_URL", "postgresql://profiles.test/db")
-    urls = []
-
-    async def fetch(url):
-        urls.append(url)
-        return _profiles()
-    monkeypatch.setattr(market, "fetch_profiles", fetch)
+    rows = [{"ticker": t, "company_name": n, "sector": s} for t, n, s in _profiles()]
+    profile.write_text(json.dumps(rows + [{"ticker": "NONAME", "company_name": None}]))
     assert await market.refresh_profiles() == 5
     assert market.get().finder.find("Quazzle Robotics", "", 5)[0].asset.symbol == "QQZZ"
+    reads = []
+    real = market.read_profiles
+    monkeypatch.setattr(market, "read_profiles", lambda p: reads.append(p) or real(p))
+    assert await market.refresh_profiles() == 5 and reads == []
 
-    async def down(url):
-        raise OSError("refused")
-    monkeypatch.setattr(market, "fetch_profiles", down)
-    assert await market.refresh_profiles() == 0
-    assert await market.refresh_profiles() == 0
+    profile.write_text("[{")
+    os.utime(profile, (1, 1))
+    assert await market.refresh_profiles() == 5
+    assert await market.refresh_profiles() == 5
     assert market.get().finder.find("Quazzle Robotics", "", 5)[0].asset.symbol == "QQZZ"
-    assert len(warned) == 1 and "profiles unavailable (OSError)" in warned[0]
-    assert all("profiles.test" not in w for w in warned)
+    assert len(warned) == 1 and "company_profile.json unusable (JSONDecodeError)" in warned[0]
+
+    profile.write_text(json.dumps(rows[:1]))
+    os.utime(profile, (2, 2))
+    assert await market.refresh_profiles() == 1
+    profile.unlink()
+    assert await market.refresh_profiles() == 0
+    assert not market.get().finder.find("Quazzle Robotics", "", 5)
 
 
 async def test_market_answers_normalise():
