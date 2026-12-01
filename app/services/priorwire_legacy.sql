@@ -1,11 +1,12 @@
 -- PriorWire's older events, read only, from the earlier article pipeline's database
 -- (PRIORWIRE_LEGACY_DATABASE_URL, app/services/priorwire.py). That pipeline grouped crawled news
 -- articles into events; nothing confirmed them. Only a group of articles from two or more outlets,
--- of a named type, whose articles fall within 7 days of each other is served, and only one the pipeline
--- logged before this API's first event ({v4_start}). An event's time is its first article's
--- publish date (most carry the date only), not when the pipeline logged it, which was often
--- months later; the window is [since, until) on that time. Ids are offset by 1,000,000,000 so they
--- never meet this API's; a source's id is its host's hash in the same range.
+-- of a named type, whose articles fall within 21 days of each other is served, and only one the
+-- pipeline logged before this API's first event ({v4_start}). An event's time is its first
+-- article's publish date (most carry the date only), not when the pipeline logged it, which was
+-- often months later; last_article_at is its last article's. The window is [since, until) on the
+-- first. Ids are offset by 1,000,000,000 so they never meet this API's; a source's id is its
+-- host's hash in the same range.
 with art as (
   select ea.event_id from news_articles n join event_articles ea on ea.article_id = n.id
   where n.published >= {since} and n.published < {until} and n.published < {v4_start}
@@ -16,7 +17,7 @@ ev as (
                 join news_articles n on n.id = ea.article_id where ea.event_id = e.id) g on true
   where e.id in (select event_id from art) and e.article_count >= 2 and e.event_type <> 'other'
     and e.first_seen_at < {v4_start}
-    and g.p >= {since} and g.p < {until} and g.p < {v4_start} and g.hosts >= 2 and g.pmax - g.p <= interval '7 days'
+    and g.p >= {since} and g.p < {until} and g.p < {v4_start} and g.hosts >= 2 and g.pmax - g.p <= interval '21 days'
   order by g.p desc
   limit 60000
 ),
@@ -39,7 +40,7 @@ select json_build_object(
         when ev.sector_symbol = 'GEOPOLITICS' or ev.event_type in ('geopolitical', 'legal', 'regulatory', 'natural_disaster') then 'politics'
         else 'finance' end,
       'type', ev.event_type, 'confidence', null, 'stage', null, 'iso2', null,
-      'event_at', ev.p, 'first_seen', ev.first_seen_at,
+      'event_at', ev.p, 'last_article_at', ev.pmax, 'first_seen', ev.first_seen_at,
       'sentiment', ev.sentiment, 'impact', ev.impact_potential, 'summary', null,
       'reports', (select json_agg(json_build_object('src', r.src, 'role', case when r.published = ev.p then 'first' else 'report' end,
                     'at', r.published, 'url', r.url, 'quote', r.quote, '_page', r.url) order by r.published, r.article_id)
