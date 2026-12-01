@@ -551,12 +551,13 @@ async def test_the_cursor_takes_rows_sharing_a_save_time_and_rows_saved_late():
     a, b, c, d = (it.id for it in items)
     await _done(store, FEED_ITEM, a, T0)
     await _done(store, FEED_ITEM, b, T0)
-    await _done(store, FEED_ITEM, c, T0 + 60_000)
+    step = DONE_LAG_MS // 5
+    await _done(store, FEED_ITEM, c, T0 + 2 * step)
     seen, after = [], None
-    now = T0 + 60_000 + 1000
+    now = T0 + 2 * step + 1000
     assert await store.analysis_page(None, after, 1, now) == []
-    await _done(store, FEED_ITEM, d, T0 + 30_000)
-    now = T0 + 60_000 + DONE_LAG_MS + 1
+    await _done(store, FEED_ITEM, d, T0 + step)
+    now = T0 + 2 * step + DONE_LAG_MS + 1
     while True:
         page = await store.analysis_page(None, after, 1, now)
         if not page:
@@ -645,8 +646,8 @@ def test_snapshot_context_is_capped_relevant_and_not_a_claimed_page():
 async def test_a_feed_item_waits_for_its_text_to_land(on):
     store = MemoryStore()
     it = await _item(store)
-    assert config.ENRICH["FEED_SETTLE_S"] == 2100
-    fresh = T0 - 3_600_000 + 2_100_000 - 1
+    assert config.ENRICH["FEED_SETTLE_S"] == 60
+    fresh = T0 - 3_600_000 + 60_000 - 1
     assert await enrich.discover_feed(store, fresh) == 0
     assert await enrich.discover_feed(store, fresh + 1) == 1
     assert (await store.get_analysis(FEED_ITEM, it.id)).status == "pending"

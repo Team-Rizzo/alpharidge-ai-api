@@ -386,9 +386,10 @@ MARKET_FIELDS = (
     "is_sponsored", "credibility_flag", "staleness_flag", "detected_language",
     "mentioned_assets", "assets", "candidates", "decisions")
 EVENT, FEED_ITEM = "event", "feed_item"
-# An analysis is listed once it was saved this long ago, well past a lease and a pass, so rows
-# saved out of order are all in place before a cursor passes them.
-DONE_LAG_MS = 300_000
+# An analysis is listed once it was saved this long ago, so a row whose save (stamped by the
+# database clock in a short transaction) commits a little late is in place before a cursor
+# passes it.
+DONE_LAG_MS = 60_000
 
 
 @dataclass

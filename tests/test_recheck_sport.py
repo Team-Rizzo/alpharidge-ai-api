@@ -321,7 +321,7 @@ async def test_an_event_shown_again_is_served_again_on_analysis(any_store):
     now = time.time_ns() // 1_000_000
     assert after >= before and after == pytest.approx(now, abs=60_000)
     if not hasattr(store, "db"):
-        # Postgres lists by its own clock, five minutes on.
+        # Postgres lists by its own clock, DONE_LAG_MS on.
         page = await store.analysis_page(EVENT, (after - 1, EVENT, 0), 500,
                                          after + DONE_LAG_MS + 1)
         assert ev.id in [d["subject_id"] for d in page]
