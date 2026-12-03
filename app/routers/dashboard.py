@@ -1,5 +1,6 @@
 """Public read-only dashboard routes."""
 
+import asyncio
 import re
 import time
 from collections import Counter
@@ -163,6 +164,7 @@ async def dashboard_quality(coldkey: Optional[str] = None, store: Store = Depend
 SOURCES_CACHE_S = 300
 _registry: Optional[trust.TrustRegistry] = None
 _sources: Optional[tuple] = None
+_sources_lock = asyncio.Lock()
 
 
 @router.get("/sources")
@@ -170,10 +172,13 @@ async def dashboard_sources(store: Store = Depends(get_store)):
     """The trusted list: each source whose pages can win an event, with its trust per
     category, and the page rules (excluded or listing pages) that apply on any source."""
     global _registry, _sources
-    now = time.monotonic()
-    if _sources is None or now - _sources[0] > SOURCES_CACHE_S:
-        _registry = _registry or trust.TrustRegistry()
-        _sources = (now, await trust.trusted_list(store, _registry, config.CATEGORIES))
+    if _sources is None or time.monotonic() - _sources[0] > SOURCES_CACHE_S:
+        # One request rebuilds the list; the others wait for it.
+        async with _sources_lock:
+            now = time.monotonic()
+            if _sources is None or now - _sources[0] > SOURCES_CACHE_S:
+                _registry = _registry or trust.TrustRegistry()
+                _sources = (now, await trust.trusted_list(store, _registry, config.CATEGORIES))
     return _sources[1]
 
 

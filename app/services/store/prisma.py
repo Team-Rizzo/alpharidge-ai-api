@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, nullcontext
 from dataclasses import replace
 from datetime import date, datetime, timedelta, timezone
 from typing import Dict, List, Optional, Tuple
@@ -116,6 +117,9 @@ class PrismaStore:
         self._in_tx = in_tx
         # How this transaction holds the ledger lock, if it does.
         self._held: Optional[str] = None
+        # Claims wait their turn for the receipt sequence here, before opening a transaction,
+        # so a waiting claim holds no connection and its transaction time has not started.
+        self._receipts = asyncio.Lock()
 
     @asynccontextmanager
     async def transaction(self, timeout_ms: Optional[int] = None):
@@ -177,8 +181,9 @@ class PrismaStore:
             "sourceUrl": row.source_url, "status": row.status, "reason": row.reason,
             "trust": row.trust, "trustBand": row.trust_band, "coldkey": row.coldkey,
         }
+        turn = self._receipts if receipt is not None else nullcontext()
         try:
-            async with self.db.tx(**_tx_limits()) as tx:
+            async with turn, self.db.tx(**_tx_limits()) as tx:
                 prev = None
                 if receipt is not None:
                     # One receipt sequence: appends wait for each other until commit.
