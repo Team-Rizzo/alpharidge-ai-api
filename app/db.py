@@ -5,6 +5,7 @@ import os
 from typing import Optional
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
+from httpx import Limits
 from prisma import Prisma
 
 from app import config
@@ -42,9 +43,16 @@ LEDGER_LOCK_TIMEOUT_MS = 20_000
 
 _url = pooled_url(os.getenv("DATABASE_URL", ""), config.DB_CONNECTION_LIMIT,
                   config.DB_POOL_TIMEOUT_S)
+# Connections to the query engine. Prisma allows 1000 and httpcore walks every open one each
+# time a request starts or ends, which took half the process's time under load. Kept far above
+# the claims taken in at once, so their lock waits never leave the holder without a connection.
+ENGINE_CONNECTIONS = 100
+
 # Must exceed the slowest raw dashboard query. Prisma loads ./.env itself unless told not to,
 # so API_SKIP_DOTENV covers it as well as app/__init__.py.
-prisma = Prisma(http={"timeout": 180}, use_dotenv=not os.getenv("API_SKIP_DOTENV"),
+prisma = Prisma(http={"timeout": 180, "limits": Limits(
+    max_connections=ENGINE_CONNECTIONS, max_keepalive_connections=ENGINE_CONNECTIONS)},
+    use_dotenv=not os.getenv("API_SKIP_DOTENV"),
                 **({"datasource": {"url": _url}} if _url else {}))
 
 

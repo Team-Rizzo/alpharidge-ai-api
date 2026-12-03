@@ -546,6 +546,8 @@ async def trusted_list(store: Store, registry: TrustRegistry,
     """The sources whose pages can win an event, per category, and the page rules that apply
     on any source."""
     out = []
+    # Every source's base trust in one read.
+    bases = {(r.source_id, r.category): r.base for r in await store.source_trust()}
     for s in await store.sources():
         if s.status in BLOCKED:
             continue
@@ -553,7 +555,7 @@ async def trusted_list(store: Store, registry: TrustRegistry,
         if not cats:
             continue
         key = (s.host, s.path_rule)
-        official = any([await base_of(store, s, c) >= TRUST_BASE_OFFICIAL for c in cats])
+        official = any(bases.get((s.id, c), s.base_trust) >= TRUST_BASE_OFFICIAL for c in cats)
         row = {"source": label(s), "trust": cats,
                "kind": WIRE if key in registry.wires else "official" if official else "outlet"}
         subject = registry.subjects.get(key)
