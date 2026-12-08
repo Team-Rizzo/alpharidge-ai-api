@@ -126,6 +126,7 @@ class SourceFetchRow:
     reason: Optional[str] = None
     check: Optional[dict] = None
     fetched_ms: Optional[int] = None
+    title: Optional[str] = None
     id: int = 0
 
 

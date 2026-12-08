@@ -1182,6 +1182,8 @@ model SourceFetch {
   pageType     String?   @map("page_type")
   reason       String?
   checkResult  Json?     @map("check_result") @db.JsonB
+  /// The headline the page declares (JSON-LD, og:title or <title>); stored, not shown.
+  title        String?
 
   claim Claim @relation(fields: [claimId], references: [id], onDelete: Cascade)
 

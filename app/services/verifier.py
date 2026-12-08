@@ -36,6 +36,8 @@ FETCH_MAX_REDIRECTS = 3
 FETCH_RETRY_DELAY_S = 2
 FETCH_PACE_MAX_WAIT_S = 1
 FETCH_REQUEST_S = 60
+# The most of a page's headline a fetch row keeps.
+TITLE_MAX = 500
 URL_CACHE_S = 3600
 PAGE_CACHE_MAX_BYTES = 512_000_000
 # Fetch attempts before a claim is rejected, FETCH_REQUEST_S apart.
@@ -210,7 +212,8 @@ class Verifier:
                 final_url=_clean(page.final_url) or None,
                 canonical_url=_clean(page.canonical_url) or None,
                 published_ms=_ms(page.published_at), bytes=page.bytes,
-                reason=page.reason, fetched_ms=at_ms, check=_clean(check)))
+                reason=page.reason, fetched_ms=at_ms, check=_clean(check),
+                title=_clean(page.title or "")[:TITLE_MAX].strip() or None))
         except Exception as e:
             # A page that cannot be stored counts as a failed fetch, so the claim moves on.
             logger.warning(f"Fetch row of claim {row.id} not stored: {e!r}")

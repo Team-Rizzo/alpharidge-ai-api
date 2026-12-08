@@ -89,6 +89,12 @@ def test_a_report_shows_its_link_and_quote_once_its_claim_settles():
         priorwire.query(sources="soon")
 
 
+def test_a_report_carries_its_pages_headline_whether_or_not_its_claim_settled():
+    sql = priorwire.query(sources="settle")
+    assert ("'headline', (select f.title from source_fetch f where f.claim_id = rep.claim_id "
+            "and f.title is not null order by f.id desc limit 1)") in sql
+
+
 def test_the_snapshot_reads_only_published_events_and_carries_enrichment():
     sql = priorwire.query()
     assert ("e.confidence in ('confirmed', 'reported') and e.hold is null "

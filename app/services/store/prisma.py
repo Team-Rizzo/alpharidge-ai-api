@@ -71,7 +71,7 @@ def _claim_from(m) -> ClaimRow:
 _FETCH_FIELDS = {
     "verdict": "verdict", "http_status": "httpStatus", "content_hash": "contentHash",
     "final_url": "finalUrl", "canonical_url": "canonicalUrl", "bytes": "bytes",
-    "page_type": "pageType", "reason": "reason",
+    "page_type": "pageType", "reason": "reason", "title": "title",
 }
 
 
@@ -95,7 +95,7 @@ def _fetch_from(m) -> SourceFetchRow:
         canonical_url=m.canonicalUrl, published_ms=_ms(m.publishedAt),
         bytes=m.bytes,
         page_type=m.pageType, reason=m.reason, check=_json(m.checkResult) or None,
-        fetched_ms=_ms(m.fetchedAt))
+        fetched_ms=_ms(m.fetchedAt), title=m.title)
 
 
 def _ledger_from(m) -> LedgerRow:

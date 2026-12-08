@@ -21,11 +21,12 @@ FILLER = ("The companies said the boards of both firms have approved the terms. 
           "expected to close next year, subject to the usual conditions for a deal this size.")
 
 
-def html(body, published="2026-10-13T12:00:00Z", free=True):
+def html(body, published="2026-10-13T12:00:00Z", free=True, title=""):
     ld = {"@type": "NewsArticle", "isAccessibleForFree": free}
     if published:
         ld["datePublished"] = published
-    return (f'<html><head><script type="application/ld+json">{json.dumps(ld)}</script></head>'
+    return (f'<html><head><title>{title}</title>'
+            f'<script type="application/ld+json">{json.dumps(ld)}</script></head>'
             f"<body><article><h1>Acme and Beta</h1><p>{body}</p><p>{FILLER}</p></article>"
             "</body></html>").encode()
 
@@ -33,6 +34,7 @@ def html(body, published="2026-10-13T12:00:00Z", free=True):
 PAGES = {
     "/robots.txt": b"User-agent: *\nAllow: /\n",
     "/supported": html(DEAL),
+    "/titled": html(DEAL, title="Acme to buy Beta for $2bn \x00| Example News"),
     "/contradicted": html("Acme Inc. agreed on Tuesday to acquire Beta Systems for $900 million."),
     "/rejected": html(REJECTED),
     "/old": html(DEAL, published="2026-09-09T08:00:00Z"),
@@ -116,6 +118,16 @@ async def test_supported_page_is_fetched_with_hashes_not_text(base):
     (fetch,) = store.fetches
     assert fetch.verdict == "supported" and fetch.spans and fetch.http_status == 200
     assert fetch.content_hash and fetch.published_ms and not hasattr(fetch, "text")
+    assert fetch.title is None
+    await v.fetcher.aclose()
+
+
+async def test_a_fetch_keeps_the_pages_own_headline(base):
+    store, v = MemoryStore(), make()
+    row = await submit(store, f"{base}/titled")
+    await v.fetch(store, row)
+    (fetch,) = store.fetches
+    assert fetch.title == "Acme to buy Beta for $2bn | Example News"
     await v.fetcher.aclose()
 
 

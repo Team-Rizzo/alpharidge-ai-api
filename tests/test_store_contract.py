@@ -67,12 +67,13 @@ async def test_fetch_check_and_judge_record_read_back(store):
     row = await store.create_claim(claim(hk))
     rec = await store.add_source_fetch(SourceFetchRow(
         claim_id=row.id, verdict="pending", http_status=200, content_hash="h1",
-        fetched_ms=T0, check={"page": {"bylines": 1}}))
+        fetched_ms=T0, check={"page": {"bylines": 1}}, title="Acme raises $5M"))
     await store.update_source_fetch(rec.id, verdict="verified", reason=None, spans=[[0, 5]],
                                     check={**rec.check, "judge": {"outcome": "pass"}})
     (got,) = await store.source_fetches(row.id)
     assert (got.verdict, got.spans, got.check) == (
         "verified", [[0, 5]], {"page": {"bylines": 1}, "judge": {"outcome": "pass"}})
+    assert got.title == "Acme raises $5M"
 
     key = uuid.uuid4().hex
     assert await store.judge_verdict(key) is None
