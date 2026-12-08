@@ -72,7 +72,7 @@ class Panel:
             j = self.judge_of(v)
             answers = j.judge_page(claim, page.text, None) if self.fixed else {}
             body = verdict_body({"key": item.key, **item.task}, claim, page.content_hash,
-                                answers, self.fixed, None if self.fixed else "unsupported")
+                                answers, self.fixed, None if self.fixed else "unsupported", page)
             await judges.add_post(store, v, body, 0, "n", "00", item.created_ms)
 
 

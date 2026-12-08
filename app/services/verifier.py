@@ -18,10 +18,12 @@ from typing import Dict, List, Optional, Protocol, Sequence, Tuple
 
 from alpharidge_ai.judge.prompt import failed as judge_failed
 from alpharidge_ai.schema import Claim, category_of, judged
+from alpharidge_ai.schema.types import RELEASE_UNPAID, value_rules
 from alpharidge_ai.verify.check import (
     REJECTED, UNREAD, CheckResult, check_claim, check_scoop,
 )
 from alpharidge_ai.verify.fetch import BLOCKED, FETCH_FAILED, FetchConfig, FetchedPage, Fetcher
+from alpharidge_ai.verify.release import claim_release
 from app.config import EVENT_LANE
 from app.services import (budget, intake, judge as judges, ledger, novelty, page_flags, points,
                           scoops, trust)
@@ -307,7 +309,7 @@ class Verifier:
         day = now_ms - now_ms % DAY_MS
         return await store.judge_repeats(row.coldkey or row.hotkey, row.event_type, doc_hash,
                                          day - DAY_MS, day, row.id,
-                                         ("judge_reject", "judge_unclear"))
+                                         ("judge_reject", "judge_unclear", "release_source"))
 
     async def _near(self, store: Store, claim: Claim, row: ClaimRow,
                     now_ms: int = 0) -> List[EventRecord]:
@@ -448,6 +450,11 @@ class Verifier:
                 result = replace(result, verdict=REJECTED, reason=why)
         if result.unread and result.passed and (ct is None or ct.t >= trust.PRIZE_TRUST_MIN):
             result = replace(result, verdict=REJECTED, reason=BLOCKED)
+        # A claim of a type a release is not paid for, citing a release by its address or its
+        # quote's dateline, is turned away without the judge.
+        if (result.passed and not result.unread and value_rules(received)
+                and claim.event_type.value in RELEASE_UNPAID and claim_release(claim)):
+            result = replace(result, verdict=REJECTED, reason="release_source")
         verdict = None
         if result.passed and not result.unread and await self.repeats(
                 store, row, fields["doc_hash"], now_ms) >= JUDGE_REPEAT_MAX:

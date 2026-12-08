@@ -627,3 +627,111 @@ def test_a_claim_the_judge_reads_as_a_lower_tier_type_pays_that_tier():
     assert points.at_judged_tier(f, "funding", {}) == f
     assert points.at_judged_tier(f, "funding", None) == f
     assert points.at_judged_tier(f, "product_launch", {"pay_tier": "low"}).base == f.base
+
+
+RELEASE = ("SEATTLE, Oct. 13, 2026 /PRNewswire/ -- Acme Inc. today announced it will acquire "
+           "Beta Systems. Acme Inc. will acquire Beta Systems.")
+
+
+@pytest.fixture
+def value_table(monkeypatch):
+    from alpharidge_ai.schema import types
+    monkeypatch.setattr(types, "_switch", None)
+    monkeypatch.delenv("EL_PAY_TABLE", raising=False)
+    monkeypatch.delenv("EL_PAY_TABLE_FROM_MS", raising=False)
+    types.set_pay_switch({"pay_table": "value", "from_ms": 1})
+    yield
+    types.set_pay_switch(None)
+
+
+@pytest.mark.usefixtures("value_table")
+async def test_a_release_of_an_unpaid_type_is_rejected_and_a_news_report_of_it_is_paid(
+        monkeypatch):
+    from alpharidge_ai.judge import combine
+    monkeypatch.setattr(combine, "RELEASE_UNPAID", frozenset({"merger_acquisition"}))
+    lane = Lane(check=True)
+    await lane.sources()
+    lane.page("https://newsone.com/release", RELEASE, T0)
+    first = await lane.submit("m1", T0 + 60_000, source_url="https://newsone.com/release")
+    await lane.step(T0 + 61_000)
+    row = lane.store.claims[first.id]
+    assert (row.status, row.reason) == ("rejected", "release_source")
+    assert not lane.paid()
+    news = await lane.submit("m2", T0 + 120_000, source_url="https://newsone.com/story")
+    await lane.step(T0 + 121_000)
+    assert lane.store.claims[news.id].status == "provisional" and lane.paid()["m2"] > 0
+
+
+@pytest.mark.usefixtures("value_table")
+async def test_a_release_of_a_paid_type_is_paid_and_the_record_names_it():
+    lane = Lane(check=True)
+    await lane.sources()
+    lane.page("https://newsone.com/release", RELEASE, T0)
+    row = await lane.submit("m1", T0 + 60_000, source_url="https://newsone.com/release")
+    await lane.step(T0 + 61_000)
+    assert lane.store.claims[row.id].status == "provisional"
+    rec = (await lane.store.source_fetches(row.id))[-1].check["judge"]
+    assert rec["release"] == "prnewswire" and "pay_tier" not in rec
+
+
+async def test_before_the_value_table_a_release_is_paid_as_before(monkeypatch):
+    from alpharidge_ai.judge import combine
+    monkeypatch.setattr(combine, "RELEASE_UNPAID", frozenset({"merger_acquisition"}))
+    lane = Lane(check=True)
+    await lane.sources()
+    lane.page("https://newsone.com/release", RELEASE, T0)
+    row = await lane.submit("m1", T0 + 60_000, source_url="https://newsone.com/release")
+    await lane.step(T0 + 61_000)
+    assert lane.store.claims[row.id].status == "provisional"
+    rec = (await lane.store.source_fetches(row.id))[-1].check["judge"]
+    assert "release" not in rec
+
+
+@pytest.mark.usefixtures("value_table")
+async def test_a_claim_judged_as_a_lower_tier_type_is_paid_at_it_and_a_validator_agrees():
+    lane = Lane(check=True, judge=PassTyping("merger_acquisition", "partnership"))
+    await lane.sources()
+    row = await lane.submit("m1", T0 + 60_000, source_url="https://newsone.com/x")
+    await lane.step(T0 + 61_000)
+    row = lane.store.claims[row.id]
+    assert (row.status, row.event_type) == ("provisional", "merger_acquisition")
+    rec = (await lane.store.source_fetches(row.id))[-1].check["judge"]
+    assert rec["pay_tier"] == "low"
+    (paid,) = [r for r in lane.store.ledger if r.claim_id == row.id]
+    assert paid.factors["base"] == pytest.approx(
+        points.factors("merger_acquisition", "event", 1.0, 1.0).base / 4)
+    item = {"route": paid.route, "points": paid.points, "factors": paid.factors, "judge": rec,
+            "published_at": None}
+    received = datetime.fromtimestamp(row.received_ms / 1000, tz=timezone.utc)
+    claim = Claim.model_validate(row.payload)
+    assert paid_right(item, claim, received)
+    assert not paid_right({**item, "judge": {k: v for k, v in rec.items() if k != "pay_tier"}},
+                          claim, received)
+
+
+@pytest.mark.usefixtures("value_table")
+async def test_a_release_address_is_turned_away_before_the_judge(monkeypatch):
+    from app.services import verifier
+    monkeypatch.setattr(verifier, "RELEASE_UNPAID", frozenset({"merger_acquisition"}))
+    lane = Lane(check=True)
+    await lane.sources()
+    url = "https://www.prnewswire.com/news-releases/acme-to-acquire-beta-302.html"
+    row = await lane.submit("m1", T0 + 60_000, source_url=url)
+    await lane.step(T0 + 61_000)
+    assert (lane.store.claims[row.id].status, lane.store.claims[row.id].reason) == (
+        "rejected", "release_source")
+    assert not lane.panel.items
+
+
+@pytest.mark.usefixtures("value_table")
+async def test_a_release_that_is_not_paid_is_not_judged_again_as_another_type(monkeypatch):
+    from alpharidge_ai.judge import combine
+    monkeypatch.setattr(combine, "RELEASE_UNPAID", frozenset({"merger_acquisition"}))
+    lane = Lane(check=True, judge=PassTyping("merger_acquisition", "funding"))
+    await lane.sources()
+    lane.page("https://newsone.com/release", RELEASE, T0)
+    row = await lane.submit("m1", T0 + 60_000, source_url="https://newsone.com/release")
+    await lane.step(T0 + 61_000)
+    assert (lane.store.claims[row.id].status, lane.store.claims[row.id].reason) == (
+        "rejected", "release_source")
+    assert len(lane.panel.items) == 1

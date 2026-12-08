@@ -289,7 +289,9 @@ def retype_to(record: dict, claim, none_on_pass: bool = False,
     types."""
     ta = record.get("type_answer") or {}
     passed = record.get("outcome") == PASS
-    if record.get("reason") == "fixed_check" or not isinstance(ta.get("p"), (int, float)):
+    # A release that is not paid is not judged again as another type.
+    if record.get("reason") in ("fixed_check", "release_source") or not isinstance(
+            ta.get("p"), (int, float)):
         return None
     if passed and ta.get("kind") == NONE:
         return NONE if none_on_pass and ta["p"] >= EVENT_LANE["TYPE_NONE_MIN"] else None
