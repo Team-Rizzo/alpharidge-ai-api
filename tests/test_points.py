@@ -619,3 +619,11 @@ async def test_once_scaled_debt_that_quality_left_unpaid_still_carries(monkeypat
     assert [(r.epoch, r.points) for r in store.ledger if r.kind == ledger.CARRY] == [(3, -10.0)]
     assert lp._served[0] == 2 and lp._served[1][1][str(paid.id)] == 0.0
     quality.reset()
+
+
+def test_a_claim_the_judge_reads_as_a_lower_tier_type_pays_that_tier():
+    f = points.factors("funding", "event", 1.0, 1.0)
+    assert points.at_judged_tier(f, "funding", {"pay_tier": "low"}).base == f.base / 4
+    assert points.at_judged_tier(f, "funding", {}) == f
+    assert points.at_judged_tier(f, "funding", None) == f
+    assert points.at_judged_tier(f, "product_launch", {"pay_tier": "low"}).base == f.base

@@ -27,8 +27,9 @@ QUALITY_PAID = PASSED + ("clawed_back",)
 # rejected), so a fetched claim passed and waits for its line.
 CHECKED = ("fetched", "verified") + QUALITY_PAID
 BEHIND = ("known_event", "lost_line")
-# Also a sighting under the lead pay table: a trusted page the judge could not decide on.
-SIGHTED = BEHIND + ("judge_unclear",)
+# Also a sighting under the lead pay table: a trusted page the judge could not decide on, or
+# a release it passed but that is not paid.
+SIGHTED = BEHIND + ("judge_unclear", "release_source")
 # Claims that were paid or rejected; a claim set back to any other status loses its decision
 # time.
 DECIDED = ("rejected",) + QUALITY_PAID

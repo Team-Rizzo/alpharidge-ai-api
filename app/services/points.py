@@ -13,7 +13,7 @@ category label is never an input.
 from __future__ import annotations
 
 import logging
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from datetime import datetime, timezone
 from typing import Dict, Optional
 
@@ -90,6 +90,16 @@ def factors(event_type, route: str, t: float, a: float, multiple: Optional[float
                    A=round(a, 6))
 
 
+def at_judged_tier(f: Factors, event_type, record: Optional[dict]) -> Factors:
+    """The factors at the record's `pay_tier`, the lower tier of the type the judge read the
+    page as, when it gives one; validators price the claim the same way."""
+    tier = (record or {}).get("pay_tier")
+    own = price(event_type)
+    if tier not in TIER_PRICE or not own:
+        return f
+    return replace(f, base=f.base * TIER_PRICE[tier] / own)
+
+
 def provisional(f: Factors) -> float:
     return ledger.PROVISIONAL_SHARE * f.product
 
@@ -128,11 +138,12 @@ async def pay(store: Store, row: ClaimRow, route: str, f: Factors, now_ms: int,
     the hash of the claim's page-judge record, which its signed leaf covers. The row, the
     re-check job and the claim's move commit together under the ledger lock, so the epoch
     that holds the row is signed after the claim's outcome is written."""
+    record = ledger.judge_record(await store.source_fetches(row.id))
+    f = at_judged_tier(f, row.event_type, record)
     pts = provisional(f)
     settle_ms = now_ms + int(ledger.params().settle_delay_h * HOUR_MS)
     if pts <= 0:
         return await intake.transition(store, row, "provisional", settle_ms=settle_ms)
-    record = ledger.judge_record(await store.source_fetches(row.id))
     signed = {"verdict": verdict_hash(record)} if record else {}
     # No chain call while the transaction is open.
     head = await block.current_block() if head is None else head
