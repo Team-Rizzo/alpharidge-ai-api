@@ -105,12 +105,24 @@ def _confidences(confidence: Optional[str], include_unverified: bool) -> tuple:
     return tuple(c for c in allowed if confidence in (None, c))
 
 
+def _languages(language: Optional[str]) -> tuple:
+    """`language=en,fr`: the detected page languages to keep (ISO 639-1, as the `language` of
+    each event); absent or empty means every language."""
+    langs = tuple(dict.fromkeys(x.strip().lower() for x in (language or "").split(",")
+                                if x.strip()))
+    if len(langs) > 20 or any(not (2 <= len(x) <= 8 and x.replace("-", "").isalpha())
+                              for x in langs):
+        raise HTTPException(status_code=400, detail="bad_language")
+    return langs
+
+
 @router.get("/events")
 async def list_events(request: Request, category: Optional[str] = None,
                       type: Optional[str] = None,
                       stage: Optional[str] = None, entity: Optional[str] = None,
                       since: Optional[str] = None, until: Optional[str] = None,
                       confidence: Optional[str] = None, include_unverified: bool = False,
+                      language: Optional[str] = None,
                       cursor: Optional[str] = None, limit: int = 50,
                       _: str = Depends(product_caller), store: Store = Depends(get_store),
                       entities: EntityIndex = Depends(get_entities)):
@@ -120,7 +132,7 @@ async def list_events(request: Request, category: Optional[str] = None,
                    category=category, event_type=type, stage=stage,
                    entity_keys=_keys(entities, entity), since_ms=parse_time(since, "since"),
                    until_ms=parse_time(until, "until"), before=_cursor(cursor),
-                   limit=_limit(limit, PRODUCT_PAGE_MAX))
+                   languages=_languages(language), limit=_limit(limit, PRODUCT_PAGE_MAX))
     if not q.confidences:
         return {"items": [], "next_cursor": None}
     return _shown(request, await _page(store, entities, q))

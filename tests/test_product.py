@@ -632,3 +632,31 @@ async def test_the_list_serves_each_events_publisher(api, monkeypatch):
     public = client.get(f"/events/{items[0]['id']}").json()
     assert public["sources"][0]["url"] is None
     assert public["sources"][0]["publisher"] == detail["sources"][0]["publisher"]
+
+
+async def test_events_filter_by_language(api):
+    """APP-681: `language=` keeps the listed detected page languages; default is every one."""
+    from app.services.store import EVENT, AnalysisRow
+
+    lane = _lane()
+    await lane.sources()
+    en = await _event(lane, url="https://newsone.com/en")
+    fr = await _event(lane, url="https://wiretwo.org/h", event_type="trading_halt",
+                      actors=[{"id_scheme": "wikidata", "id": "Q1", "name": "Acme Inc."}],
+                      facts=[{"field": "exchange", "value": "Nasdaq"}])
+    client = api(lane)
+    for eid, lang in ((en, "en"), (fr, "fr")):
+        await lane.store.add_analyses(EVENT, [eid], SEEN)
+        (row,) = await lane.store.take_analyses(EVENT, 1, 60_000, SEEN, False)
+        await lane.store.finish_analysis(AnalysisRow(
+            subject_kind=EVENT, subject_id=eid, status="done", attempts=row.attempts,
+            summary="x", market={"detected_language": lang}))
+
+    def ids(q=""):
+        return {i["id"]: i["language"] for i in client.get("/events" + q, headers=KEY).json()["items"]}
+
+    assert ids() == {str(en): "en", str(fr): "fr"}
+    assert ids("?language=fr") == {str(fr): "fr"}
+    assert set(ids("?language=EN,fr")) == {str(en), str(fr)}
+    assert ids("?language=de") == {}
+    assert client.get("/events?language=%3Bdrop", headers=KEY).status_code == 400

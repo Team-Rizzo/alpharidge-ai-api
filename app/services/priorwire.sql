@@ -67,7 +67,7 @@ select json_build_object(
   'at', now(),
   'events', (select coalesce(json_agg(json_build_object(
       'id', ev.id, 'title', ev.canonical_title, 'category', ev.category, 'type', ev.event_type,
-      'confidence', ev.confidence, 'stage', ev.stage, 'iso2', ev.place_iso2, 'first_seen', ev.first_seen_at,
+      'confidence', ev.confidence, 'stage', ev.stage, 'iso2', ev.place_iso2, 'language', x.detected_language, 'first_seen', ev.first_seen_at,
       'sentiment', ev.sentiment, 'impact', ev.impact_potential, 'summary', left(ev.summary, 400),
       'reports', ra.reports, 'detail', dt.detail, 'official_match', ev.official_match,
       'stages', (select json_agg(json_build_object('stage', st.stage, 'at', st.at) order by st.at)

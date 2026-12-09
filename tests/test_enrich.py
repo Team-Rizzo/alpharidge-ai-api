@@ -245,6 +245,17 @@ async def test_enriches_an_event_with_pinned_capped_requests(on):
     assert len(on.calls("completions")) == 1
 
 
+async def test_event_keeps_its_page_language(on):
+    """APP-681: every analysed event carries the page's detected language."""
+    store = MemoryStore()
+    ev = await _event(store, "confirmed")
+    await enrich.discover(store, T0)
+    assert await _run(store, on) == 1
+    row = await store.get_analysis(EVENT, ev.id)
+    assert row.status == "done" and row.market["detected_language"] == "en"
+    assert await store.event_languages([ev.id]) == {ev.id: "en"}
+
+
 async def test_null_country_is_stored_as_null(on):
     store = MemoryStore()
     ev = await _event(store)

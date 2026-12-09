@@ -393,11 +393,12 @@ async def _lead_actors(store: Store, ev: EventRecord) -> Tuple[Optional[ClaimRow
 async def summaries(store: Store, events: Sequence[EventRecord],
                     entities: EntityIndex) -> List[dict]:
     sources = await sources_of(store, events)
+    langs = await store.event_languages([ev.id for ev in events])
     out = []
     for ev in events:
         lead, actors = await _lead_actors(store, ev)
         out.append({**_summary(ev, lead, actors, entities, sources.get(ev.id, ())),
-                    "sources": sources.get(ev.id, [])})
+                    "language": langs.get(ev.id), "sources": sources.get(ev.id, [])})
     return out
 
 

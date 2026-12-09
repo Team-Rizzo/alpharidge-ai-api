@@ -1097,6 +1097,10 @@ class PrismaStore:
         if q.entity_keys:
             add("(entities -> 'keys') ?| ARRAY(SELECT jsonb_array_elements_text({}::jsonb))",
                 json.dumps(list(q.entity_keys)))
+        if q.languages:
+            add("EXISTS (SELECT 1 FROM analysis a WHERE a.subject_kind = 'event' "
+                "AND a.subject_id = events.id AND a.detected_language = ANY(string_to_array({}, ',')))",
+                ",".join(q.languages))
         if q.since_ms is not None:
             add("first_seen_at >= to_timestamp({}::double precision / 1000)", q.since_ms)
         if q.until_ms is not None:
@@ -1110,6 +1114,49 @@ class PrismaStore:
             f"SELECT {_EVENT_COLS} FROM events WHERE {' AND '.join(conds)} "
             f"ORDER BY first_seen_at DESC, id DESC LIMIT ${len(args)}", *args)
         return [_event_from(r) for r in rows]
+
+    async def event_languages(self, ids):
+        if not ids:
+            return {}
+        rows = await self.db.query_raw(
+            "SELECT subject_id, detected_language FROM analysis WHERE subject_kind = 'event' "
+            "AND detected_language IS NOT NULL AND subject_id = ANY($1::bigint[])", list(ids))
+        return {int(r["subject_id"]): r["detected_language"] for r in rows}
+
+    async def narratives(self):
+        rows = await self.db.query_raw(
+            "SELECT id, slug, keywords FROM narratives WHERE phase <> 'dead' ORDER BY id")
+        return [{"id": int(r["id"]), "slug": r["slug"], "keywords": _jsonb(r["keywords"]) or []}
+                for r in rows]
+
+    async def sync_narratives(self, rows):
+        for r in rows:
+            await self.db.execute_raw(
+                "INSERT INTO narratives (id, slug, name, keywords, phase, source) "
+                "VALUES ($1, $2, $3, $4::jsonb, $5, 'sync') ON CONFLICT (id) DO UPDATE "
+                "SET slug = EXCLUDED.slug, name = EXCLUDED.name, keywords = EXCLUDED.keywords, "
+                "phase = EXCLUDED.phase, updated_at = now()",
+                int(r["id"]), r["slug"], r.get("name") or r["slug"],
+                json.dumps(r.get("keywords") or []), r.get("phase") or "active")
+        if rows:
+            await self.db.execute_raw(
+                "SELECT setval('narratives_id_seq', GREATEST((SELECT max(id) FROM narratives), 1))")
+        return len(rows)
+
+    async def link_storylines(self, event_id, narrative_ids):
+        ids = list(narrative_ids)
+        added = await self.db.query_raw(
+            "INSERT INTO event_narratives (event_id, narrative_id) "
+            "SELECT $1, n FROM unnest($2::int[]) AS n ON CONFLICT DO NOTHING RETURNING narrative_id",
+            event_id, ids)
+        for r in added:
+            await self.db.execute_raw(
+                "UPDATE narratives n SET event_count = n.event_count + 1, "
+                "last_article_at = GREATEST(n.last_article_at, e.last_article_at) "
+                "FROM events e WHERE e.id = $1 AND n.id = $2", event_id, int(r["narrative_id"]))
+        await self.db.execute_raw(
+            "UPDATE events SET storyline_id = $2 WHERE id = $1 AND storyline_id IS DISTINCT FROM $2",
+            event_id, ids[0])
 
     async def add_feed(self, row):
         from prisma import Json

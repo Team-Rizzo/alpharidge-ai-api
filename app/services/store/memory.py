@@ -22,12 +22,13 @@ from app.services.store.rows import (
 )
 
 
-def _event_matches(e: EventRecord, q: EventQuery) -> bool:
+def _event_matches(e: EventRecord, q: EventQuery, langs: Dict[int, str]) -> bool:
     first = e.first_seen_ms or 0
     return (e.publish_ms is not None and e.publish_ms <= q.published_by_ms and e.hold is None
             and e.confidence in q.confidences
             and q.category in (None, e.category) and q.event_type in (None, e.event_type)
             and q.stage in (None, e.stage) and q.storyline_id in (None, e.storyline_id)
+            and (not q.languages or langs.get(e.id) in q.languages)
             and (not q.entity_keys or bool(set(q.entity_keys) & set(e.actor_keys)))
             and (q.since_ms is None or first >= q.since_ms)
             and (q.until_ms is None or first < q.until_ms)
@@ -815,9 +816,34 @@ class MemoryStore:
         return sorted(rows, key=lambda r: r[2])
 
     async def list_events(self, q):
-        rows = [e for e in self.events.values() if _event_matches(e, q)]
+        langs = await self.event_languages(list(self.events)) if q.languages else {}
+        rows = [e for e in self.events.values() if _event_matches(e, q, langs)]
         rows.sort(key=lambda e: (e.first_seen_ms or 0, e.id), reverse=True)
         return [replace(e) for e in rows[:q.limit]]
+
+    async def event_languages(self, ids):
+        out = {}
+        for i in ids:
+            r = self.analysis_rows.get((EVENT, i))
+            lang = r.market.get("detected_language") if r else None
+            if lang:
+                out[i] = lang
+        return out
+
+    async def narratives(self):
+        return [dict(r) for r in getattr(self, "narrative_rows", [])]
+
+    async def sync_narratives(self, rows):
+        self.narrative_rows = [dict(r) for r in rows]
+        return len(rows)
+
+    async def link_storylines(self, event_id, narrative_ids):
+        self.storyline_links = getattr(self, "storyline_links", {})
+        self.storyline_links.setdefault(event_id, [])
+        for n in narrative_ids:
+            if n not in self.storyline_links[event_id]:
+                self.storyline_links[event_id].append(n)
+        self.events[event_id] = replace(self.events[event_id], storyline_id=narrative_ids[0])
 
     async def add_feed(self, row):
         row = replace(row, seq=len(self.feed_rows) + 1)

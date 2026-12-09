@@ -25,7 +25,7 @@ from typing import Optional, Tuple
 import httpx
 
 from app import config
-from app.services import feeds, market, quality
+from app.services import feeds, market, quality, storyline
 from app.services.store import (
     EVENT, FEED_ITEM, WON, AnalysisRow, EventRecord, FeedItem, Store,
 )
@@ -537,6 +537,9 @@ async def enrich_one(store: Store, router: Router, spend: Spend, row: AnalysisRo
         s = await _event_subject(store, ev) if ev is not None else _item_subject(item)
         out, fields, version, c1 = await _ask(router, s)
         cost += c1
+        if ev is not None:
+            # The page's own language, kept on every analysed event (APP-681).
+            lang = fields.get("detected_language") or market.detect_language(s.title, s.text)
         if not out["summary"]:
             raise CallFailed(f"{c['MODEL']}: no summary")
         vec, c2 = await router.embed(embed_body(s.title, out["summary"]), c["EMBED_MAX_PROMPT"])
@@ -580,6 +583,11 @@ async def enrich_one(store: Store, router: Router, spend: Spend, row: AnalysisRo
                    analysis_version=version, model=c["MODEL"], transport="chat")
     if not await store.finish_analysis(done, vec):
         logger.warning(f"[ENRICH] {kind} {sid}: row moved on, result dropped")
+    elif ev is not None:
+        try:   # keyword matching only, never a reason to fail the analysis
+            await storylines_of(store).file(ev.id, ev.headline, out["summary"])
+        except Exception as e:
+            logger.warning(f"[STORYLINE] event {ev.id}: {e!r}")
     return DONE
 
 
@@ -604,6 +612,17 @@ async def run_once(store: Store, router: Router, spend: Spend, now_ms: int) -> i
     return len(rows)
 
 
+_storylines: dict = {}
+
+
+def storylines_of(store: Store) -> storyline.Storylines:
+    """The storyline matcher of a store (one per store, so the narratives load once)."""
+    if id(store) not in _storylines:
+        _storylines.clear()
+        _storylines[id(store)] = storyline.Storylines(store)
+    return _storylines[id(store)]
+
+
 def make_router() -> Router:
     return Router(config.ENRICH_KEY, config.ENRICH["URL"], config.ENRICH["TIMEOUT_S"])
 
@@ -622,6 +641,7 @@ async def run_forever(store: Store) -> None:
         try:
             now_ms = _now_ms()
             await market.refresh_profiles()
+            await storylines_of(store).sync()
             if feed_on() and time.monotonic() - last_relink >= RELINK_S:
                 last_relink = time.monotonic()
                 await feeds.relink(store, now_ms)

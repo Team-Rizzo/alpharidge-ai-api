@@ -22,7 +22,7 @@ ev as (
   limit 60000
 ),
 rep as (
-  select distinct on (ea.event_id, n.url) ea.event_id, n.id article_id, n.url, n.published, n.source host,
+  select distinct on (ea.event_id, n.url) ea.event_id, n.id article_id, n.url, n.published, n.source host, n.extra->>'language' lang,
     1000000000 + (hashtext(coalesce(n.source, '')) & 1073741823) src,
     (select left(q->>'text', 300) from news_article_analysis a,
        jsonb_array_elements(case when jsonb_typeof(a.analysis_data->'quotes') = 'array'
@@ -40,6 +40,7 @@ select json_build_object(
         when ev.sector_symbol = 'GEOPOLITICS' or ev.event_type in ('geopolitical', 'legal', 'regulatory', 'natural_disaster') then 'politics'
         else 'finance' end,
       'type', ev.event_type, 'confidence', null, 'stage', null, 'iso2', null,
+      'language', (select r.lang from rep r where r.event_id = ev.id and r.lang is not null order by r.published, r.article_id limit 1),
       'event_at', ev.p, 'last_article_at', ev.pmax, 'first_seen', ev.first_seen_at,
       'sentiment', ev.sentiment, 'impact', ev.impact_potential, 'summary', null,
       'reports', (select json_agg(json_build_object('src', r.src, 'role', case when r.published = ev.p then 'first' else 'report' end,

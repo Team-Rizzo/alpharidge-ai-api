@@ -255,7 +255,7 @@ async def test_an_event_outside_the_market_categories_takes_the_basic_call(on):
     await _run(store, on)
     (chat,) = on.calls("completions")
     assert chat["response_format"] == {"type": "json_object"}
-    assert (await store.get_analysis(EVENT, ev.id)).market == {}
+    assert (await store.get_analysis(EVENT, ev.id)).market == {"detected_language": "en"}
 
 
 @pytest.mark.parametrize("folder", ["", "/nonexistent/market", "broken"])
@@ -592,7 +592,8 @@ async def test_missing_answers_keep_the_basic_fields(on, drop, empty, market_pat
     await _run(store, on)
     row = await store.get_analysis(EVENT, ev.id)
     assert row.status == "done" and row.summary == "Zorquix agreed a deal."
-    assert (row.analysis_version, bool(row.market)) == (
+    # the basic path keeps only the page language (APP-681)
+    assert (row.analysis_version, "decisions" in row.market) == (
         ("market:test-1:p1", True) if market_path else ("basic", False))
     if market_path:
         assert row.market["decisions"]["a0_about"] == {"primary": 0.25, "material": 0.25,
