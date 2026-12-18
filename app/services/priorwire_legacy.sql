@@ -6,7 +6,9 @@
 -- article's publish date (most carry the date only), not when the pipeline logged it, which was
 -- often months later; last_article_at is its last article's. The window is [since, until) on the
 -- first. Ids are offset by 1,000,000,000 so they never meet this API's; a source's id is its
--- host's hash in the same range.
+-- host's hash in the same range. Its summary is the analysed one-liner (else the publisher's
+-- description) of the article whose headline shares the most words with the event's title,
+-- the latest on a tie; with none shared, the first article's.
 with art as (
   select ea.event_id from news_articles n join event_articles ea on ea.article_id = n.id
   where n.published >= {since} and n.published < {until} and n.published < {v4_start}
@@ -24,6 +26,13 @@ ev as (
 rep as (
   select distinct on (ea.event_id, n.url) ea.event_id, n.id article_id, n.url, n.published, n.source host, n.extra->>'language' lang,
     1000000000 + (hashtext(coalesce(n.source, '')) & 1073741823) src,
+    (select nullif(btrim(regexp_replace(coalesce(nullif(a.analysis_data->'chart_summary'->>'one_liner', ''), n.summary, ''),
+                                        '\s+', ' ', 'g')), '')
+     from news_article_analysis a where a.article_id = n.id) blurb,
+    (select count(distinct w) from regexp_split_to_table(lower(coalesce(n.title, '')), '[^a-z0-9]+') w
+     where length(w) >= 3 and w not in ('the', 'and', 'for', 'with', 'from', 'that', 'this', 'into', 'over', 'after',
+                                        'its', 'are', 'was', 'has', 'have', 'will', 'says', 'new')
+       and w = any(regexp_split_to_array(lower(coalesce(ev.canonical_title, '')), '[^a-z0-9]+'))) score,
     (select left(q->>'text', 300) from news_article_analysis a,
        jsonb_array_elements(case when jsonb_typeof(a.analysis_data->'quotes') = 'array'
                                  then a.analysis_data->'quotes' else '[]'::jsonb end) q
@@ -42,7 +51,10 @@ select json_build_object(
       'type', ev.event_type, 'confidence', null, 'stage', null, 'iso2', null,
       'language', (select r.lang from rep r where r.event_id = ev.id and r.lang is not null order by r.published, r.article_id limit 1),
       'event_at', ev.p, 'last_article_at', ev.pmax, 'first_seen', ev.first_seen_at,
-      'sentiment', ev.sentiment, 'impact', ev.impact_potential, 'summary', null,
+      'sentiment', ev.sentiment, 'impact', ev.impact_potential,
+      'summary', (select left(r.blurb, 400) from rep r where r.event_id = ev.id and r.blurb is not null
+                  order by r.score desc, case when r.score > 0 then r.published end desc nulls last, r.published, r.article_id
+                  limit 1),
       'reports', (select json_agg(json_build_object('src', r.src, 'role', case when r.published = ev.p then 'first' else 'report' end,
                     'at', r.published, 'url', r.url, 'quote', r.quote, '_page', r.url) order by r.published, r.article_id)
                   from rep r where r.event_id = ev.id),
