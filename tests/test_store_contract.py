@@ -170,6 +170,7 @@ async def test_open_scoops_and_the_first_trusted_page_on_an_event(store):
                                         trust=t, reason=reason, event_id=ev.id)
         rows.append(row)
     assert await store.open_scoops([ck, "nobody"]) == {ck: 2}
+    assert await store.open_scoops([ck], T0 + 1) == {ck: 1}
     await store.add_source_fetch(SourceFetchRow(claim_id=rows[3].id, verdict="supported",
                                                 published_ms=T0 - 5000))
     await store.add_source_fetch(SourceFetchRow(claim_id=rows[4].id, verdict="rejected",

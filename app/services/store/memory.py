@@ -347,11 +347,12 @@ class MemoryStore:
                 out[owner] = (hits + hit, judged + 1)
         return out
 
-    async def open_scoops(self, owners):
+    async def open_scoops(self, owners, since_ms=0):
         wanted, out = set(owners), {}
         for c in self.claims.values():
             owner = c.coldkey or c.hotkey
-            if c.route == "scoop" and c.status == "verified" and owner in wanted:
+            if (c.route == "scoop" and c.status == "verified" and owner in wanted
+                    and c.received_ms >= since_ms):
                 out[owner] = out.get(owner, 0) + 1
         return out
 

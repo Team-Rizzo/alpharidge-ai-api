@@ -524,8 +524,9 @@ class Store(Protocol):
                            hotkeys: Optional[Iterable[str]] = None) -> Dict[str, HotkeyStats]: ...
     async def scoop_record(self, since_ms: int,
                            owners: Iterable[str]) -> Dict[str, Tuple[int, int]]: ...
-    async def open_scoops(self, owners: Iterable[str]) -> Dict[str, int]:
-        """Scoops each owner (coldkey, else hotkey) holds: verified on the scoop route."""
+    async def open_scoops(self, owners: Iterable[str], since_ms: int = 0) -> Dict[str, int]:
+        """Scoops each owner (coldkey, else hotkey) holds: verified on the scoop route and
+        received at or after `since_ms`."""
     async def first_trusted_ms(self, event_id: int, exclude_id: int, trust_min: float,
                                reasons: Tuple[str, ...] = BEHIND) -> Optional[int]:
         """The earliest receipt or page publish time of another claim on the event whose page

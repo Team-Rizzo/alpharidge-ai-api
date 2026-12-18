@@ -72,6 +72,11 @@ def scoop_open_cap(hits: int) -> int:
                EVENT_LANE["SCOOP_OPEN_BASE"] + EVENT_LANE["SCOOP_OPEN_PER_HIT"] * hits)
 
 
+def slot_since(now_ms: int) -> int:
+    """Receipt time from which an open scoop still takes one of its coldkey's slots."""
+    return now_ms - int(EVENT_LANE["SCOOP_SLOT_H"] * HOUR_MS)
+
+
 def scoop_allowance(record: Optional[Tuple[int, int]], held: int = 0) -> bool:
     """Whether a coldkey may hold a new scoop, from its (hits, judged) scoop record and the
     scoops it holds open."""
@@ -87,7 +92,7 @@ async def scoop_allowances(store: Store, hotkeys: Iterable[str],
     owners = {hk: hotkey_whitelist.coldkey_of(hk) for hk in hotkeys}
     since = now_ms - int(SCOOP_ALLOW_WINDOW_D * DAY_MS)
     records = await store.scoop_record(since, set(owners.values()))
-    held = await store.open_scoops(set(owners.values()))
+    held = await store.open_scoops(set(owners.values()), slot_since(now_ms))
     return {hk: scoop_allowance(records.get(ck), held.get(ck, 0)) for hk, ck in owners.items()}
 
 
@@ -97,5 +102,5 @@ async def scoop_limited(store: Store, row: ClaimRow, now_ms: int) -> bool:
     it holds the scoop, one claim at a time in the one writer, so the cap is never overshot."""
     owner = row.coldkey or row.hotkey
     since = now_ms - int(SCOOP_ALLOW_WINDOW_D * DAY_MS)
-    held = (await store.open_scoops([owner])).get(owner, 0)
+    held = (await store.open_scoops([owner], slot_since(now_ms))).get(owner, 0)
     return not scoop_allowance((await store.scoop_record(since, [owner])).get(owner), held)

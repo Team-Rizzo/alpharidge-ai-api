@@ -366,7 +366,7 @@ class PrismaStore:
             ",".join(owners), since_ms, ",".join(PASSED), ",".join(SCOOP_MISSES))
         return {r["owner"]: (int(r["hits"]), int(r["judged"])) for r in rows}
 
-    async def open_scoops(self, owners):
+    async def open_scoops(self, owners, since_ms=0):
         owners = list(owners)
         if not owners:
             return {}
@@ -374,7 +374,8 @@ class PrismaStore:
             'SELECT COALESCE(coldkey, hotkey) AS owner, count(*) AS n FROM "claim" '
             "WHERE status = 'verified' AND route = 'scoop' "
             "AND COALESCE(coldkey, hotkey) = ANY(string_to_array($1, ',')) "
-            "GROUP BY COALESCE(coldkey, hotkey)", ",".join(owners))
+            "AND received_at >= to_timestamp($2::double precision / 1000) "
+            "GROUP BY COALESCE(coldkey, hotkey)", ",".join(owners), since_ms)
         return {r["owner"]: int(r["n"]) for r in rows}
 
     async def first_trusted_ms(self, event_id, exclude_id, trust_min, reasons=BEHIND):

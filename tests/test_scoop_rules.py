@@ -52,6 +52,22 @@ async def test_a_coldkey_holds_a_few_open_scoops_and_more_as_they_are_confirmed(
 
 
 @pytest.mark.usefixtures("scoops_on")
+async def test_a_scoop_frees_its_slot_after_a_day_and_may_still_be_confirmed():
+    lane = Lane(check=True)
+    await lane.sources()
+    base = EVENT_LANE["SCOOP_OPEN_BASE"]
+    held = [await scoop(lane, f"h{i}", START + i, f"H{i}", coldkey="ck") for i in range(base + 1)]
+    assert held[-1].reason == "scoop_limit"
+    day = int(EVENT_LANE["SCOOP_SLOT_H"] * HOUR_MS)
+    late = await scoop(lane, "h9", START + day + 10, "LATE", coldkey="ck")
+    assert late.status == "verified"
+    assert [lane.store.claims[s.id].status for s in held[:base]] == ["verified"] * base
+    _, won = await found(lane, held[0], "https://wiretwo.org/H0", START + day + 50_000,
+                         START + day + 70_000, deal_page("Company QH01", "Company QH02"))
+    assert won.status == "provisional"
+
+
+@pytest.mark.usefixtures("scoops_on")
 async def test_a_confirming_page_counts_at_the_category_its_type_shares():
     lane = Lane(check=True)
     await lane.sources()
