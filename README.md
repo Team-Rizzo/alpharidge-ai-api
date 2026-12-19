@@ -74,6 +74,7 @@ Everything is read from the environment, with `.env` in the repo root loaded at 
 | `MOCK_BLOCK_SECONDS`, `MOCK_GENESIS_TS` | Mock chain clock (local tests only) |
 | `AUTH_ENABLED`, `AUTH_SIGNATURE_TIMEOUT`, `AUTH_NONCES_PER_HOTKEY` | Request signing |
 | `STAKE_THRESHOLD` | Stake a permit holder needs to count as a validator |
+| `VALIDATOR_COLDKEYS` | Comma-separated coldkeys; when set, only permit holders on them count as validators (every validator route, including `/ledger/*` and `/mechanism/profile`) |
 | `OPERATOR_HOTKEYS` | Hotkeys allowed on `/ops/*` |
 | `REVERIFY_VALIDATORS` | Validators whose re-verify disagreements hold a claim for operator review (other validators' results are recorded only), and who see open scoops and send pages that confirm them |
 | `BLOCKED_HOTKEYS` | Hotkeys whose requests are dropped before authentication |

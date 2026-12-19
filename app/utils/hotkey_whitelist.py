@@ -30,6 +30,8 @@ def _csv(key: str) -> List[str]:
 
 
 MANUAL_VALIDATOR_HOTKEYS = _csv("MANUAL_VALIDATOR_HOTKEYS")
+# When set, only permit holders on these coldkeys count as validators.
+VALIDATOR_COLDKEYS = set(_csv("VALIDATOR_COLDKEYS"))
 MANUAL_MINER_HOTKEYS = _csv("MANUAL_MINER_HOTKEYS")
 # Mock chain only: "hotkey:coldkey" pairs.
 MOCK_COLDKEYS = dict(p.split(":", 1) for p in _csv("MOCK_COLDKEYS") if ":" in p)
@@ -75,7 +77,8 @@ def sync() -> bool:
         permits = [bool(int(p)) for p in mg.validator_permit]
         miners = [hk for uid, hk in enumerate(mg.hotkeys) if not permits[uid]]
         validators = [hk for uid, hk in enumerate(mg.hotkeys)
-                      if permits[uid] and mg.S[uid] >= STAKE_THRESHOLD]
+                      if permits[uid] and mg.S[uid] >= STAKE_THRESHOLD
+                      and (not VALIDATOR_COLDKEYS or mg.coldkeys[uid] in VALIDATOR_COLDKEYS)]
         coldkeys = dict(zip(mg.hotkeys, mg.coldkeys))
     except Exception as e:
         logger.error(f"Metagraph sync failed: {e}")
@@ -85,7 +88,8 @@ def sync() -> bool:
     now = time.time()
     _miners, _validators, _coldkeys, _synced_at = miners, validators, coldkeys, now
     logger.info(f"Whitelist synced: {len(miners)} miners, {len(validators)} validators "
-                f"(stake >= {STAKE_THRESHOLD})")
+                f"(stake >= {STAKE_THRESHOLD}"
+                f"{', listed coldkeys only' if VALIDATOR_COLDKEYS else ''})")
     if config.API_ROLE == "reader":
         return True
     _write_snapshot(_MINER_HOTKEYS_FILE, now, miners)

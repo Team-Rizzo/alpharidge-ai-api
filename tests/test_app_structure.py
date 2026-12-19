@@ -77,6 +77,19 @@ async def test_one_sync_fills_both_lists(fake_chain, monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_validators_can_be_limited_to_listed_coldkeys(fake_chain, monkeypatch):
+    monkeypatch.setattr(hotkey_whitelist, "ALLOW_MANUAL_HOTKEYS", False)
+    monkeypatch.setattr(_FakeMetagraph, "S", [hotkey_whitelist.STAKE_THRESHOLD] * 2 + [0, 0])
+    assert await hotkey_whitelist.sync_async() is True
+    assert sorted(hotkey_whitelist.get_validator_hotkeys()) == ["v1", "v2"]
+    monkeypatch.setattr(hotkey_whitelist, "VALIDATOR_COLDKEYS", {"c2"})
+    assert await hotkey_whitelist.sync_async() is True
+    assert hotkey_whitelist.get_validator_hotkeys() == ["v2"]
+    assert not hotkey_whitelist.is_validator_hotkey("v1")
+    assert sorted(hotkey_whitelist.get_miner_hotkeys()) == ["m1", "m2"]
+
+
+@pytest.mark.asyncio
 async def test_require_internal_uses_internal_allowed_ips(monkeypatch):
     from fastapi import HTTPException
 
