@@ -118,9 +118,9 @@ def on(monkeypatch):
     monkeypatch.setitem(config.ENRICH, "FEED_DAILY_USD", 0.5)
     market.reset()
 
-    async def page(ev, store):
-        return "https://news.example/a", EN, T0 - 3_600_000, 0.8
-    monkeypatch.setattr(enrich, "_page", page)
+    async def read(url, received_ms):
+        return url, EN, T0 - 3_600_000
+    monkeypatch.setattr(enrich, "_read", read)
     yield Fake()
     market.reset()
 
@@ -202,6 +202,7 @@ async def test_no_candidate_takes_the_basic_call(on):
 async def test_market_path_stores_fields_raw_answers_and_candidates(on):
     store = MemoryStore()
     ev = await _event(store)
+    await store.update_claim(ev.first_claim_id, "verified", trust=0.8)
     on.answers = {"sentiment": {"bullish": 0.7, "neutral": 0.2, "bearish": 0.1},
                   "promotional": 0.1, "junk": 0.05,
                   "a0_about": {"primary": 0.8, "material": 0.1, "passing": 0.1, "not_this": 0.0},

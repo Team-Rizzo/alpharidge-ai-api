@@ -24,6 +24,7 @@ from typing import Optional, Tuple
 
 import httpx
 
+from alpharidge_ai.verify.fetch import BLOCKED
 from app import config
 from app.services import feeds, market, quality, storyline
 from app.services.store import (
@@ -44,6 +45,8 @@ DISCOVER_LIMIT = 500
 RELINK_S = 600
 SUMMARY_MAX = 800
 RETRY_MAX_S = 6 * 3600
+# Pages tried after the event's own cannot be read.
+OTHER_PAGES_MAX = 2
 # A call the router refused (no credit, max price, no model) waits this long and keeps its
 # attempt.
 REFUSED_WAIT_S = 1800
@@ -112,6 +115,14 @@ class CallFailed(Exception):
         super().__init__(what)
         self.refused = refused
         self.cost = cost
+
+
+class PageFailed(CallFailed):
+    """A page that could not be read, and the fetcher's reason."""
+
+    def __init__(self, what: str, reason: Optional[str] = None):
+        super().__init__(what)
+        self.reason = reason
 
 
 def enabled() -> bool:
@@ -213,6 +224,8 @@ class Subject:
     trust: Optional[float] = None
     event: Optional[EventRecord] = None
     outlet: Optional[str] = None
+    # The text is only the claim's quote: no page of the event could be read.
+    quoted: bool = False
 
 
 # Requests
@@ -226,7 +239,9 @@ def page_state(s: Subject) -> list:
         when = (datetime.fromtimestamp(s.published_ms / 1000, tz=timezone.utc).date().isoformat()
                 if s.published_ms else "unknown")
         head = [f"Title: {s.title}", f"Outlet: {s.outlet or 'unknown'}", f"Date: {when}"]
-    return head + [f"URL: {s.url}", "Page text:", s.text[:config.ENRICH["PAGE_CHARS"]]]
+    label = ("Passage quoted from the page (the rest could not be read; add nothing to it):"
+             if s.quoted else "Page text:")
+    return head + [f"URL: {s.url}", label, s.text[:config.ENRICH["PAGE_CHARS"]]]
 
 
 def _price() -> dict:
@@ -386,26 +401,54 @@ async def _source_claim(ev: EventRecord, store: Store):
     return row
 
 
-async def _page(ev: EventRecord, store: Store) -> Tuple[str, str, Optional[int], Optional[float]]:
-    """The URL, text and publish time of the page the event rests on (its first claim's, else
-    its scoop's), and the claim's source trust."""
+async def _read(url: str, received_ms: int) -> Tuple[str, str, Optional[int]]:
+    """A page's final URL, text and publish time."""
     from app.services import verifier
 
+    v = verifier.get_verifier()
+    page = v.cache.get(url, received_ms) or await v.fetcher.fetch(url)
+    if not page.ok or not page.text.strip():
+        raise PageFailed(f"page: {page.reason or 'no text'}", page.reason)
+    published = int(page.published_at.timestamp() * 1000) if page.published_at else None
+    return page.final_url or url, page.text, published
+
+
+async def _other_page(store: Store, ev: EventRecord, row
+                      ) -> Optional[Tuple[str, str, Optional[int]]]:
+    """The first readable page among the event's other trusted ones."""
+    from app.services import product
+
+    pages = (await product.sources_of(store, [ev])).get(ev.id, ())
+    for url in [p["url"] for p in pages if p["url"] != row.source_url][:OTHER_PAGES_MAX]:
+        try:
+            return await _read(url, row.received_ms)
+        except PageFailed:
+            continue
+    return None
+
+
+async def _event_subject(store: Store, ev: EventRecord, attempt: int = 1) -> Subject:
+    """The event with the page it rests on (its first claim's, else its scoop's). When that
+    page is blocked, or failed before, another trusted page of the event stands in, else the
+    claim's quote."""
     row = await _source_claim(ev, store)
     if row is None:
         raise CallFailed("no source claim")
-    v = verifier.get_verifier()
-    page = v.cache.get(row.source_url, row.received_ms) or await v.fetcher.fetch(row.source_url)
-    if not page.ok or not page.text.strip():
-        raise CallFailed(f"page: {page.reason or 'no text'}")
-    published = int(page.published_at.timestamp() * 1000) if page.published_at else None
-    return page.final_url or row.source_url, page.text, published, row.trust
-
-
-async def _event_subject(store: Store, ev: EventRecord) -> Subject:
-    url, text, published, trust = await _page(ev, store)
+    quoted = False
+    try:
+        url, text, published = await _read(row.source_url, row.received_ms)
+    except PageFailed as e:
+        if e.reason != BLOCKED and attempt < 2:
+            raise
+        other = await _other_page(store, ev, row)
+        quote = str((row.payload or {}).get("quote") or "").strip()
+        if other is None and not quote:
+            raise
+        quoted = other is None
+        url, text, published = other or (row.source_url, quote, None)
     return Subject(EVENT, ev.id, ev.headline, url, text, published_ms=published,
-                   first_seen_ms=ev.first_seen_ms, category=ev.category, trust=trust, event=ev)
+                   first_seen_ms=ev.first_seen_ms, category=ev.category, trust=row.trust,
+                   event=ev, quoted=quoted)
 
 
 def language(item: FeedItem) -> str:
@@ -547,7 +590,7 @@ async def enrich_one(store: Store, router: Router, spend: Spend, row: AnalysisRo
     last = row.attempts >= c["MAX_ATTEMPTS"]
     cost, out, fields, version, vec, error = 0.0, None, {}, None, None, None
     try:
-        s = await _event_subject(store, ev) if ev is not None else _item_subject(item)
+        s = await _event_subject(store, ev, row.attempts) if ev is not None else _item_subject(item)
         out, fields, version, c1 = await _ask(router, s)
         cost += c1
         if ev is not None:

@@ -59,9 +59,9 @@ class Fake:
 def on(monkeypatch):
     monkeypatch.setattr(config, "ENRICH_KEY", "test-enrich-key")
 
-    async def page(ev, store):
-        return "https://news.example/a", "Acme Inc. bought Beta Systems in California.", None, 0.7
-    monkeypatch.setattr(enrich, "_page", page)
+    async def read(url, received_ms):
+        return url, "Acme Inc. bought Beta Systems in California.", None
+    monkeypatch.setattr(enrich, "_read", read)
     return Fake()
 
 
@@ -416,3 +416,54 @@ def test_models_must_be_pinned(monkeypatch):
         monkeypatch.setitem(config.ENRICH, "MODEL", slug)
         with pytest.raises(RuntimeError):
             enrich.check_settings()
+
+
+QUOTE = "Acme Inc. said it has bought Beta Systems."
+
+
+async def _unreadable(store, on, monkeypatch, reason, readable=(), others=(), quote=QUOTE):
+    """Run one pass over an event whose own page fails with `reason`; the event's row."""
+    ev = await _event(store)
+    claim = await store.get_claim(ev.first_claim_id)
+    claim.payload["quote"] = quote
+
+    async def read(url, received_ms):
+        if url in readable:
+            return url, "The whole page.", None
+        raise enrich.PageFailed(f"page: {reason}", reason)
+
+    async def sources(store, events):
+        return {ev.id: [{"url": u} for u in (claim.source_url, *others)]}
+    monkeypatch.setattr(enrich, "_read", read)
+    monkeypatch.setattr("app.services.product.sources_of", sources)
+    await enrich.discover(store, T0)
+    await _run(store, on)
+    return ev_rows(store)[ev.id]
+
+
+async def test_blocked_page_is_analysed_from_the_claims_quote(on, monkeypatch):
+    row = await _unreadable(MemoryStore(), on, monkeypatch, "blocked")
+    assert (row.status, row.attempts) == ("done", 1)
+    sent = on.calls("completions")[0]["messages"][-1]["content"]
+    assert QUOTE in sent and "Passage quoted from the page" in sent and "Page text:" not in sent
+
+
+async def test_another_trusted_page_stands_in_before_the_quote(on, monkeypatch):
+    other = "https://dailythree.net/a"
+    row = await _unreadable(MemoryStore(), on, monkeypatch, "blocked", (other,), (other,))
+    assert row.status == "done"
+    sent = on.calls("completions")[0]["messages"][-1]["content"]
+    assert "The whole page." in sent and other in sent and QUOTE not in sent
+
+
+async def test_a_failed_fetch_is_tried_again_before_the_quote(on, monkeypatch):
+    store = MemoryStore()
+    row = await _unreadable(store, on, monkeypatch, "fetch_failed")
+    assert (row.status, row.attempts) == ("pending", 1) and not on.sent
+    await _run(store, on, row.run_ms)
+    assert ev_rows(store)[row.subject_id].status == "done"
+
+
+async def test_nothing_to_read_still_fails(on, monkeypatch):
+    row = await _unreadable(MemoryStore(), on, monkeypatch, "blocked", quote="")
+    assert row.status == "pending" and row.error == "page: blocked" and not on.sent

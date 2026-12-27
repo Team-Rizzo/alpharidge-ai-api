@@ -8,14 +8,12 @@ to the trust log for `trust review`.
 from __future__ import annotations
 
 import hashlib
-import re
 from collections import defaultdict
 from dataclasses import dataclass
 from typing import Dict, List, Optional, Sequence, Tuple
 
-from alpharidge_ai.schema.types import WIRE_NAMES
-from alpharidge_ai.verify.dates import ld_nodes
 from alpharidge_ai.verify.fetch import BLOCKED, FETCH_FAILED, authors
+from alpharidge_ai.verify.release import wire_credit
 from app.config import PRIVATE
 from app.services import trust
 from app.services.store import SourceFetchRow, Store
@@ -27,23 +25,6 @@ BYLINES, CONTRIBUTOR, UNDATED = "flag:bylines", "flag:contributor", "flag:undate
 
 def _byline_key(name: str) -> str:
     return hashlib.sha256(" ".join(name.lower().split()).encode()).hexdigest()[:16]
-
-
-def wire_credit(html: str) -> Optional[str]:
-    """The release wire a page credits as its provider or author ("PR Newswire" on a Yahoo
-    copy), as its `WIRE_NAMES` name; None when it credits none."""
-    for node in ld_nodes(html):
-        for key in ("provider", "author", "creator"):
-            for p in node.get(key) if isinstance(node.get(key), list) else [node.get(key)]:
-                if not isinstance(p, dict):
-                    continue
-                name = re.sub(r"[^a-z]", "", str(p.get("name") or "").lower())
-                if name in WIRE_NAMES:
-                    return name
-                hit = WIRE_NAMES.intersection(trust.host_of(str(p.get("url") or "")).split("."))
-                if hit:
-                    return min(hit)
-    return None
 
 
 def signals(html: str, url: str) -> dict:

@@ -347,7 +347,8 @@ async def sources_of(store: Store, events: Sequence[EventRecord]) -> Dict[int, L
             add(se.event_id, confirm.get("url"), se.published_ms, open_ms(c))
         else:
             # A report on an event another claim took confirms that claim.
-            add(se.event_id, c.source_url, se.published_ms, open_ms(leads.get(se.event_id)))
+            add(se.event_id, c.source_url, se.published_ms, open_ms(leads.get(se.event_id)),
+                _wire_credited(fetches.get(c.id, ())))
 
     out = {}
     for event_id, by_url in pages.items():

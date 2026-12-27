@@ -488,6 +488,21 @@ async def test_an_undated_page_loses_to_a_dated_one_and_a_copy_to_the_original()
     assert got[1]["published_at"] is None
 
 
+async def test_a_confirming_page_that_credits_a_wire_is_a_press_release():
+    from app.services import trust
+    from app.services.store import MemoryStore, SourceEventRow
+
+    store = MemoryStore()
+    ev, lead, claim, src = await _story(store, "https://www.newsone.com/a")
+    copy = await claim("https://uk.finance.yahoo.com/news/acme-buys-beta", status="rejected",
+                       check={"page": {"wire": "globenewswire"}})
+    await store.add_source_event(SourceEventRow(
+        source_id=src["uk.finance.yahoo.com"].id, role=trust.CONFIRM, category="finance",
+        at_ms=T0, event_id=ev.id, claim_id=copy.id, published_ms=T0))
+    got = {s["publisher"]: s["kind"] for s in (await product.sources_of(store, [ev]))[ev.id]}
+    assert got == {"newsone.com": "news", "uk.finance.yahoo.com": "press_release"}
+
+
 async def test_source_links_open_when_the_claim_behind_them_settles():
     from app.services import trust
     from app.services.store import MemoryStore, SourceEventRow
