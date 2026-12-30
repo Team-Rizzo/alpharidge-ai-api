@@ -132,13 +132,15 @@ def _entity(entities, a: dict) -> Optional[dict]:
 
 
 def annotate(data: dict, entities=None) -> dict:
-    """Each report's source kind (press_release, aggregator or news), read from its page, which
-    the snapshot carries only for this and never serves; each actor's linked entity, if any;
+    """Each report's source kind (press_release, aggregator or news), read from its page and
+    the release wire that page credits, which the snapshot carries only for this and never
+    serves; each actor's linked entity, if any;
     each enrichment party's actor (its id), when it names one."""
     for e in (data or {}).get("events") or ():
         for r in e.get("reports") or ():
-            page = r.pop("_page", None)
-            r["kind"] = product.source_kind(page) if page else None
+            page, wire = r.pop("_page", None), r.pop("_wire", False)
+            r["kind"] = (product.PRESS_RELEASE if wire else product.source_kind(page)) if page \
+                else None
         actors = (e.get("detail") or {}).get("actors") or ()
         for a in actors:
             a["entity"] = _entity(entities, a)

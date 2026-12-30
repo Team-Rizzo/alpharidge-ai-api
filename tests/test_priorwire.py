@@ -23,7 +23,11 @@ class Fake:
         self.calls.append(sql)
         return {"at": "2026-11-29T00:00:00Z", "sources": [], "gaps": {}, "events": [{"id": 1, "reports": [
             {"src": 1, "url": None, "_page": "https://www.prnewswire.com/news-releases/acme-301.html"},
-            {"src": 2, "url": None, "_page": "https://www.example-news.com/acme"}],
+            {"src": 2, "url": None, "_page": "https://www.example-news.com/acme", "_wire": False},
+            {"src": 3, "url": None, "_page": "https://finance.yahoo.com/news/acme-1.html",
+             "_wire": True},
+            {"src": 3, "url": None, "_page": "https://finance.yahoo.com/news/acme-2.html",
+             "_wire": False}],
             "detail": {"actors": [{"name": "Acme Inc.", "role": "acquirer", "id": "Acme Inc.",
                                    "scheme": "other"},
                                   {"name": "Nobody", "role": "target", "id": "Nobody",
@@ -113,8 +117,9 @@ def test_the_body_is_gzipped_json(api):
 def test_a_report_carries_its_source_kind_but_never_its_hidden_page(api):
     client, _ = api
     reports = client.get("/priorwire/snapshot", headers=auth()).json()["events"][0]["reports"]
-    assert [r["kind"] for r in reports] == ["press_release", "news"]
-    assert all("_page" not in r and r["url"] is None for r in reports)
+    assert [r["kind"] for r in reports] == ["press_release", "news", "press_release",
+                                             "aggregator"]
+    assert all("_page" not in r and "_wire" not in r and r["url"] is None for r in reports)
 
 
 def test_reports_are_one_per_source_page_and_none_from_a_blocked_source():

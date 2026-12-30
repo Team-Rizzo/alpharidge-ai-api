@@ -28,6 +28,7 @@ rep as (
 rep_agg as (
   -- headline: the page's own title as last fetched (null when none); stored by PriorWire, not shown
   select event_id, json_agg(json_build_object('src', source_id, 'role', role, 'at', coalesce(published_at, at), 'url', url, 'quote', quote, '_page', page,
+      '_wire', exists (select 1 from source_fetch f where f.claim_id = rep.claim_id and f.check_result -> 'page' ->> 'wire' <> ''),
       'headline', (select f.title from source_fetch f where f.claim_id = rep.claim_id and f.title is not null order by f.id desc limit 1)) order by coalesce(published_at, at), claim_id) reports
   from rep group by event_id
 ),
